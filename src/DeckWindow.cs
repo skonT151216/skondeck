@@ -53,6 +53,7 @@ namespace SkonDeck
         private readonly UsageCard _claudeCard = new("Claude", "\uE945", Hex("#E39A4A"));
         private readonly DispatcherTimer _claudeTimer = new() { Interval = TimeSpan.FromSeconds(15) };
         private readonly DispatcherTimer _codexTimer = new() { Interval = TimeSpan.FromMinutes(5) };
+        private const double DesignWidth = 2560, DesignHeight = 720;
         private readonly Border _leftCal = new();
         private readonly BellView _bell = new();
         private readonly SystemCard _sysCard = new();
@@ -116,7 +117,11 @@ namespace SkonDeck
 
         private UIElement BuildLayout()
         {
+            // 화면은 2560x720 기준으로 그리고, 실제 창 크기에 맞춰 통째로 늘리거나 줄인다.
+            // (Windows 배율이 125%·150%·200%여도, 창이 작아도 버튼 안 아이콘·이름이 잘리지 않게)
             _root.Margin = new Thickness(12);
+            _root.Width = DesignWidth - 24;
+            _root.Height = DesignHeight - 24;
             _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(560, GridUnitType.Star) });
             _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1400, GridUnitType.Star) });
             _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(600, GridUnitType.Star) });
@@ -171,7 +176,7 @@ namespace SkonDeck
             Grid.SetColumn(right, 2);
             _root.Children.Add(right);
 
-            return _root;
+            return new Viewbox { Stretch = Stretch.Uniform, Child = new Border { Background = Bg, Child = _root } };
         }
 
         private static Border Panel(UIElement child) => new()
@@ -286,7 +291,8 @@ namespace SkonDeck
                 Background = normal,
                 CornerRadius = new CornerRadius(20),
                 Margin = new Thickness(8),
-                Child = stack,
+                // 칸이 작아도(줄·칸 수가 많거나 이름이 길어도) 아이콘과 이름이 버튼 안에 다 보이게 줄인다
+                Child = new Viewbox { StretchDirection = StretchDirection.DownOnly, Margin = new Thickness(12, 10, 12, 10), Child = stack },
                 Tag = b,
                 Cursor = Cursors.Hand,
             };
