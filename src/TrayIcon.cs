@@ -33,7 +33,7 @@ namespace SkonDeck
 
             _icon = new WF.NotifyIcon
             {
-                Icon = System.Drawing.SystemIcons.Application,
+                Icon = AppIcon.Tray(),
                 Text = "skondeck",
                 ContextMenuStrip = menu,
                 Visible = true,

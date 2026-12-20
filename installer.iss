@@ -22,6 +22,7 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=Output
 OutputBaseFilename=skondeck_Setup_{#AppVersion}
+SetupIconFile=src\app.ico
 UninstallDisplayIcon={app}\skondeck.exe
 Compression=lzma2/max
 SolidCompression=yes

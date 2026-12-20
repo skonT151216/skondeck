@@ -9,7 +9,8 @@
     <AssemblyName>skondeck</AssemblyName>
     <RootNamespace>SkonDeck</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Version>0.8.2</Version>
+    <ApplicationIcon>app.ico</ApplicationIcon>
+    <Version>0.8.3</Version>
     <Product>skondeck</Product>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>
@@ -19,6 +20,11 @@
     <DebugType>none</DebugType>
     <SatelliteResourceLanguages>ko</SatelliteResourceLanguages>
   </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 알림 영역·창 아이콘으로도 쓴다 -->
+    <EmbeddedResource Include="app.ico" LogicalName="skondeck.app.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- 구글 캘린더 iCal 일정 읽기(반복 일정·시간대 처리) -->

@@ -95,6 +95,7 @@ namespace SkonDeck
             _onEdge = onEdge;
 
             Title = "skondeck 편집";
+            Icon = AppIcon.Window();
             Background = Bg;
             FontFamily = Ui;
             FontSize = 17;

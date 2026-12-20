@@ -111,3 +111,43 @@ namespace SkonDeck
         }
     }
 }
+
+namespace SkonDeck
+{
+    /// <summary>skondeck 아이콘(app.ico, 프로그램 안에 넣어 둠).</summary>
+    internal static class AppIcon
+    {
+        private static System.IO.Stream? Open() =>
+            typeof(AppIcon).Assembly.GetManifestResourceStream("skondeck.app.ico");
+
+        /// <summary>알림 영역용. 화면 배율에 맞는 크기를 고른다.</summary>
+        public static System.Drawing.Icon Tray()
+        {
+            try
+            {
+                using var s = Open();
+                if (s != null) return new System.Drawing.Icon(s, System.Windows.Forms.SystemInformation.SmallIconSize);
+            }
+            catch { }
+            return System.Drawing.SystemIcons.Application;
+        }
+
+        private static System.Windows.Media.ImageSource? _window;
+
+        /// <summary>WPF 창(편집·업데이트) 제목 표시줄용.</summary>
+        public static System.Windows.Media.ImageSource? Window()
+        {
+            if (_window != null) return _window;
+            try
+            {
+                using var s = Open();
+                if (s == null) return null;
+                var frame = System.Windows.Media.Imaging.BitmapFrame.Create(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                frame.Freeze();
+                _window = frame;
+            }
+            catch { }
+            return _window;
+        }
+    }
+}

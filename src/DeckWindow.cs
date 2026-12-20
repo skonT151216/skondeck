@@ -75,6 +75,7 @@ namespace SkonDeck
         public DeckWindow()
         {
             Title = "skondeck";
+            Icon = AppIcon.Window();
             WindowStyle = WindowStyle.None;
             ResizeMode = ResizeMode.NoResize;
             ShowInTaskbar = false;

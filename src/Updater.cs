@@ -205,6 +205,7 @@ namespace SkonDeck
         public UpdateWindow(Updater.Info info)
         {
             Title = "skondeck 업데이트";
+            Icon = AppIcon.Window();
             Width = 560; Height = 520;
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Topmost = true;
