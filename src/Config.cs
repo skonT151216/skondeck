@@ -115,6 +115,8 @@ namespace SkonDeck
     {
         /// <summary>Claude 구독 한도(Claude Code 상태줄로 받음, 공식 방식).</summary>
         public bool Claude { get; set; } = true;
+        /// <summary>Claude 사용량을 Claude Code 로그인 정보로 5분마다 가져올지(비공식). Claude 데스크톱 앱은 상태줄을 실행하지 않아서 필요.</summary>
+        public bool ClaudeOAuth { get; set; } = true;
         /// <summary>Codex 한도(Codex 로그인 정보로 가져옴, 비공식 방식).</summary>
         public bool Codex { get; set; } = true;
         /// <summary>Codex 사용량을 몇 분마다 가져올지. 최소 2분.</summary>

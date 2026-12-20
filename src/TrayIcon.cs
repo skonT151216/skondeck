@@ -24,6 +24,7 @@ namespace SkonDeck
             {
                 window.RefreshClaude();
                 await window.RefreshCodexAsync();
+                await window.RefreshClaudeOAuthAsync();
             }));
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add($"업데이트 확인 (지금 {Updater.CurrentText})", null, (_, _) => window.Dispatcher.Invoke(async () => await Updater.CheckAndAskAsync(manual: true)));

@@ -160,7 +160,32 @@ namespace SkonDeck
         }
 
         /// <summary>윈도우 명령창과 Git Bash 양쪽에서 돌도록 경로를 / 로 적는다.</summary>
-        public static string Command => $"\"{(Environment.ProcessPath ?? "skondeck.exe").Replace('\\', '/')}\" --claude-statusline";
+        /// <summary>
+        /// Claude Code는 윈도우에서 상태줄을 Git Bash(없으면 PowerShell)로 실행한다. 두 곳 모두에서 돌도록
+        /// 사용자 폴더 아래면 ~/ 로 시작하고 따옴표 없이 적는다(PowerShell은 따옴표로 시작하는 명령을 실행하지 않음).
+        /// </summary>
+        public static string Command
+        {
+            get
+            {
+                string exe = (Environment.ProcessPath ?? "skondeck.exe").Replace('\\', '/');
+                string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).Replace('\\', '/').TrimEnd('/');
+                if (home.Length > 0 && exe.StartsWith(home + "/", StringComparison.OrdinalIgnoreCase))
+                {
+                    string rest = exe.Substring(home.Length + 1);
+                    if (!rest.Contains(' ')) return $"~/{rest} --claude-statusline";
+                }
+                return exe.Contains(' ') ? $"\"{exe}\" --claude-statusline" : $"{exe} --claude-statusline";
+            }
+        }
+
+        private static string Norm(string cmd)
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).Replace('\\', '/').TrimEnd('/');
+            string x = cmd.Replace('\\', '/').Replace("\"", "").Replace("& ", "").Trim();
+            if (x.StartsWith("~/")) x = home + x.Substring(1);
+            return x.ToLowerInvariant();
+        }
 
         public enum Link { NotConnected, Here, OldPath, Other }
 
@@ -170,7 +195,6 @@ namespace SkonDeck
             IsConnected(out string? cmd);
             if (string.IsNullOrWhiteSpace(cmd)) return Link.NotConnected;
             if (!cmd.Contains("--claude-statusline", StringComparison.OrdinalIgnoreCase)) return Link.Other;
-            string Norm(string x) => x.Replace('\\', '/').Replace("\"", "").Trim().ToLowerInvariant();
             return Norm(cmd) == Norm(Command) ? Link.Here : Link.OldPath;
         }
 
@@ -241,6 +265,119 @@ namespace SkonDeck
     /// 토큰은 메모리에서만 쓰고 기록·설정·화면 어디에도 남기지 않는다. 토큰을 새로 고치지도 않는다.
     /// 공식 문서에 없는 주소라 예고 없이 막힐 수 있다.
     /// </summary>
+    /// <summary>
+    /// Claude 구독 사용량(비공식): Claude Code 로그인 정보(사용자 폴더\.claude\.credentials.json)의 토큰으로
+    /// Anthropic 사용량 주소에 묻는다. Claude 데스크톱 앱은 상태줄을 실행하지 않아서 사용자가 이 방법을 골랐다(2026-12-20).
+    /// 토큰은 Anthropic 주소로만 보내고, 로그·설정·화면 어디에도 남기지 않는다. 토큰을 새로 받지(갱신하지) 않는다.
+    /// </summary>
+    internal static class ClaudeOAuthUsage
+    {
+        private static readonly Uri UsageUri = new("https://api.anthropic.com/api/oauth/usage");
+
+        private static readonly HttpClient Http = new(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(5),
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(12),
+        };
+
+        public static string CredentialsPath
+        {
+            get
+            {
+                string? dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+                if (string.IsNullOrWhiteSpace(dir))
+                    dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+                string a = Path.Combine(dir, ".credentials.json");
+                return File.Exists(a) ? a : Path.Combine(dir, "credentials.json");
+            }
+        }
+
+        public static async Task<(UsageSnapshot? Snapshot, string? Error)> FetchAsync(CancellationToken ct)
+        {
+            string? token = null;
+            try
+            {
+                if (!File.Exists(CredentialsPath)) return (null, "Claude Code 로그인 정보 없음");
+                using (var doc = JsonDocument.Parse(File.ReadAllText(CredentialsPath)))
+                {
+                    if (!doc.RootElement.TryGetProperty("claudeAiOauth", out var o) || o.ValueKind != JsonValueKind.Object)
+                        return (null, "Claude 구독으로 로그인한 Claude Code가 아님");
+                    if (o.TryGetProperty("accessToken", out var a) && a.ValueKind == JsonValueKind.String) token = a.GetString()?.Trim();
+                    if (o.TryGetProperty("expiresAt", out var e) && e.ValueKind == JsonValueKind.Number
+                        && e.GetDouble() < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
+                        return (null, "로그인 만료 (Claude Code를 한 번 실행해 주세요)");
+                }
+                if (string.IsNullOrEmpty(token)) return (null, "Claude 구독으로 로그인한 Claude Code가 아님");
+
+                using var req = new HttpRequestMessage(HttpMethod.Get, UsageUri);
+                req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + token);
+                req.Headers.TryAddWithoutValidation("anthropic-beta", "oauth-2025-04-20");
+                req.Headers.TryAddWithoutValidation("Accept", "application/json");
+                req.Headers.TryAddWithoutValidation("User-Agent", "claude-code/2.1");
+
+                using var resp = await Http.SendAsync(req, ct).ConfigureAwait(false);
+                if (resp.StatusCode != HttpStatusCode.OK)
+                {
+                    Log.Write($"Claude 사용량 가져오기 실패: HTTP {(int)resp.StatusCode}");
+                    return (null, resp.StatusCode == HttpStatusCode.Unauthorized ? "로그인 만료 (Claude Code를 한 번 실행해 주세요)" : "가져오기 실패");
+                }
+                var snap = Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+                if (snap == null)
+                {
+                    Log.Write("Claude 사용량 가져오기 실패: 응답 형식이 바뀜");
+                    return (null, "가져오기 실패");
+                }
+                return (snap, null);
+            }
+            catch (OperationCanceledException)
+            {
+                return (null, "가져오기 실패");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Claude 사용량 가져오기 실패: " + ex.GetType().Name);
+                return (null, "가져오기 실패");
+            }
+            finally
+            {
+                token = null;
+            }
+        }
+
+        /// <summary>{"five_hour":{"utilization":12.0,"resets_at":"2026-…Z"},"seven_day":{…}} (0~100). 감싼 "usage"도 받는다.</summary>
+        internal static UsageSnapshot? Parse(string body)
+        {
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object) root = u;
+
+            UsageWindow? Win(string name)
+            {
+                if (!root.TryGetProperty(name, out var w) || w.ValueKind != JsonValueKind.Object) return null;
+                if (!w.TryGetProperty("utilization", out var p) || p.ValueKind != JsonValueKind.Number) return null;
+                DateTimeOffset? reset = null;
+                if (w.TryGetProperty("resets_at", out var r))
+                {
+                    if (r.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(r.GetString(), System.Globalization.CultureInfo.InvariantCulture,
+                            System.Globalization.DateTimeStyles.AssumeUniversal, out var t)) reset = t;
+                    else if (r.ValueKind == JsonValueKind.Number)
+                    {
+                        double v = r.GetDouble();
+                        reset = v < 10_000_000_000 ? DateTimeOffset.FromUnixTimeSeconds((long)v) : DateTimeOffset.FromUnixTimeMilliseconds((long)v);
+                    }
+                }
+                return new UsageWindow(Math.Clamp(p.GetDouble(), 0, 100), reset);
+            }
+
+            var five = Win("five_hour");
+            var week = Win("seven_day");
+            return five == null && week == null ? null : new UsageSnapshot(five, week, DateTimeOffset.UtcNow);
+        }
+    }
+
     internal static class CodexUsage
     {
         // 주소는 고정한다. 설정에서 바꿀 수 없게 해서 토큰이 다른 곳으로 가지 않게 한다.

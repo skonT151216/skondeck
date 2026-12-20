@@ -119,6 +119,7 @@ namespace SkonDeck
             var top = new DockPanel { Margin = new Thickness(16, 14, 16, 6) };
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             right.Children.Add(Check("Claude 사용량", _cfg.Usage.Claude, v => { _cfg.Usage.Claude = v; Dirty(); }));
+            right.Children.Add(Check("Claude 비공식 가져오기", _cfg.Usage.ClaudeOAuth, v => { _cfg.Usage.ClaudeOAuth = v; Dirty(); }));
             right.Children.Add(Check("Codex 사용량", _cfg.Usage.Codex, v => { _cfg.Usage.Codex = v; Dirty(); }));
             right.Children.Add(Btn("저장", Accent, (_, _) => Save()));
             right.Children.Add(Btn("닫기", Cell, (_, _) => Close()));

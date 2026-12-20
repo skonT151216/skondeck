@@ -68,6 +68,9 @@ namespace SkonDeck
         private string? _schedError;
         private bool _schedBusy;
         private readonly DispatcherTimer _schedTimer = new() { Interval = TimeSpan.FromMinutes(15) };
+        private UsageSnapshot? _claudeOAuthSnap;
+        private string? _claudeOAuthError;
+        private bool _claudeBusy;
         private UsageSnapshot? _codexSnap;
         private string? _codexError;
         private bool _codexBusy;
@@ -96,7 +99,7 @@ namespace SkonDeck
 
             SourceInitialized += OnSourceInitialized;
             _claudeTimer.Tick += (_, _) => { RefreshClaude(); ShowCodex(); };
-            _codexTimer.Tick += async (_, _) => await RefreshCodexAsync();
+            _codexTimer.Tick += async (_, _) => { await RefreshCodexAsync(); await RefreshClaudeOAuthAsync(); };
             _schedTimer.Tick += async (_, _) => await RefreshScheduleAsync();
             _sysTimer.Tick += (_, _) => RefreshSystem();
             Loaded += async (_, _) =>
@@ -107,6 +110,7 @@ namespace SkonDeck
                 _schedTimer.Start();
                 RefreshSystem(); _sysTimer.Start();
                 await RefreshCodexAsync();
+                await RefreshClaudeOAuthAsync();
             };
             Closed += (_, _) => _watcher?.Dispose();
 
@@ -615,8 +619,31 @@ namespace SkonDeck
             _claudeCard.Root.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             if (!on) return;
 
+            // 상태줄(공식)로 받은 값과 로그인 정보(비공식)로 받은 값 중 더 새것을 보여 준다
+            var line = ClaudeUsage.Read();
+            var snap = line;
+            if (_claudeOAuthSnap != null && (snap == null || _claudeOAuthSnap.UpdatedAt > snap.UpdatedAt)) snap = _claudeOAuthSnap;
+            if (snap != null)
+            {
+                _claudeCard.ShowRows(snap.UpdatedAt, ("5시간 한도", snap.FiveHour), ("주간 한도", snap.Weekly));
+                return;
+            }
+
+            if (_config?.Usage.ClaudeOAuth ?? true)
+            {
+                string err = _claudeOAuthError ?? "불러오는 중…";
+                string help = err switch
+                {
+                    "Claude Code 로그인 정보 없음" => " 이 노트북에 Claude Code(터미널용)를 설치하고 claude를 한 번 실행해 Claude 계정으로 로그인해 주세요. 데스크톱 앱만으로는 로그인 정보가 생기지 않을 수 있어요.",
+                    "Claude 구독으로 로그인한 Claude Code가 아님" => " Claude Code를 API 키가 아니라 Claude 계정(Pro·Max)으로 로그인해 주세요.",
+                    _ when err.StartsWith("로그인 만료") => " 로그인은 몇 시간마다 바뀌어서, Claude Code를 가끔 실행해 주면 이어서 보여요.",
+                    _ => "",
+                };
+                _claudeCard.ShowMessage(err + help);
+                return;
+            }
+
             var link = ClaudeCodeSetup.State();
-            var snap = ClaudeUsage.Read();
             switch (link)
             {
                 case ClaudeCodeSetup.Link.NotConnected:
@@ -628,28 +655,36 @@ namespace SkonDeck
                         ActionChip("다시 연결하기", "claude:connect"));
                     return;
                 case ClaudeCodeSetup.Link.Other:
-                    if (snap == null)
-                    {
-                        _claudeCard.ShowMessage("Claude Code에 다른 상태줄이 설정돼 있어서 연결하지 않았어요. 사용법.txt의 'Claude' 부분을 봐 주세요.");
-                        return;
-                    }
-                    break;
+                    _claudeCard.ShowMessage("Claude Code에 다른 상태줄이 설정돼 있어서 연결하지 않았어요. 사용법.txt의 'Claude' 부분을 봐 주세요.");
+                    return;
             }
-            if (snap == null)
+            var call = ClaudeUsage.LastCall();
+            if (call == null)
+                _claudeCard.ShowMessage("연결은 됐지만 Claude Code가 아직 skondeck을 부르지 않았어요. 터미널의 Claude Code에서 대화를 한 번 보내 보세요. "
+                    + "Claude 데스크톱 앱 안의 Code는 이 연결을 쓰지 않아요.", ActionChip("다시 연결하기", "claude:connect"));
+            else
+                _claudeCard.ShowMessage($"Claude Code가 {call.Value.At.ToLocalTime():M/d HH:mm}에 skondeck을 불렀지만 사용량 정보가 없었어요. "
+                    + "Claude Pro·Max 계정으로 로그인한 Claude Code에서 대화를 한 번 더 보내 보세요.");
+        }
+
+        /// <summary>Claude 사용량을 Claude Code 로그인 정보로 가져온다(비공식, 사용자가 고름).</summary>
+        public async System.Threading.Tasks.Task RefreshClaudeOAuthAsync()
+        {
+            bool on = (_config?.Usage.Claude ?? true) && (_config?.Usage.ClaudeOAuth ?? true);
+            if (!on || _claudeBusy) { RefreshClaude(); return; }
+            _claudeBusy = true;
+            try
             {
-                var call = ClaudeUsage.LastCall();
-                if (call == null)
-                    _claudeCard.ShowMessage("연결은 됐지만 Claude Code가 아직 skondeck을 부르지 않았어요. Claude Code를 완전히 껐다 다시 켠 뒤 대화를 한 번 보내 보세요. "
-                        + "Claude 데스크톱 앱 안의 Code나 WSL에서 쓰는 Claude Code는 이 연결을 안 쓸 수 있어요.",
-                        ActionChip("다시 연결하기", "claude:connect"));
-                else if (!call.Value.HadLimits)
-                    _claudeCard.ShowMessage($"Claude Code가 {call.Value.At.ToLocalTime():M/d HH:mm}에 skondeck을 불렀지만 사용량 정보가 없었어요. "
-                        + "Claude Pro·Max 계정으로 로그인한 Claude Code에서 대화를 한 번 더 보내 보세요(API 키 로그인은 사용량이 안 나와요).");
-                else
-                    _claudeCard.ShowMessage("사용량을 받았는데 저장하지 못했어요. 기록(로그)을 보내 주세요.");
-                return;
+                using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var (snap, err) = await ClaudeOAuthUsage.FetchAsync(cts.Token);
+                if (snap != null) { _claudeOAuthSnap = snap; _claudeOAuthError = null; }
+                else _claudeOAuthError = err ?? "가져오기 실패";
             }
-            _claudeCard.ShowRows(snap.UpdatedAt, ("5시간 한도", snap.FiveHour), ("주간 한도", snap.Weekly));
+            finally
+            {
+                _claudeBusy = false;
+                RefreshClaude();
+            }
         }
 
         /// <summary>Codex 사용량을 OpenAI에서 가져온다(비공식 방식).</summary>
