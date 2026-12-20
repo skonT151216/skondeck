@@ -46,7 +46,7 @@ namespace SkonDeck
             var answer = System.Windows.MessageBox.Show(
                 "Claude Code 설정 파일(사용자 폴더\\.claude\\settings.json)에 skondeck 상태줄을 추가할까요?\n\n"
                 + "바꾸기 전에 같은 폴더에 백업을 만들어요. 다른 상태줄이 이미 있으면 바꾸지 않아요.\n"
-                + "skondeck.exe를 다른 폴더로 옮기면 다시 연결해야 해요.",
+                + "예전 위치(zip 시험판)의 skondeck과 연결돼 있으면 지금 skondeck으로 고쳐요.",
                 "skondeck", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question);
             if (answer != System.Windows.MessageBoxResult.Yes) return;
             string result = ClaudeCodeSetup.Connect();

@@ -449,6 +449,12 @@ namespace SkonDeck
                 RefreshCalendar();
                 return;
             }
+            if (el.Tag is string cc && cc == "claude:connect")
+            {
+                Toast(ClaudeCodeSetup.Connect());
+                RefreshClaude();
+                return;
+            }
             if (el.Tag is string e && e == "edit")
             {
                 OpenEditor(true);
@@ -518,7 +524,8 @@ namespace SkonDeck
                     int w = Math.Min(1280, r.Width), h = Math.Min(360, r.Height);
                     Native.SetWindowPos(_hwnd, z, r.Left + 40, r.Bottom - h - 80, w, h, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
                 }
-                _status.Text = "엣지 화면을 찾지 못해 작은 창으로 띄웠어요. 엣지 연결을 확인해 주세요.";
+                string list = string.Join(", ", all.ConvertAll(m => $"{m.Index}번 {m.Bounds.Width}x{m.Bounds.Height}"));
+                _status.Text = $"엣지 화면을 찾지 못해 작은 창으로 띄웠어요. 연결된 화면: {list}. 엣지가 연결돼 있다면 '편집'에서 엣지 화면 번호를 골라 주세요(화면 복제가 아니라 '확장'으로 연결해야 해요).";
                 Log.Write("엣지 화면을 못 찾음. 모니터 목록: " + string.Join(" / ", all));
             }
         }
@@ -607,12 +614,38 @@ namespace SkonDeck
             _claudeCard.Root.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             if (!on) return;
 
+            var link = ClaudeCodeSetup.State();
             var snap = ClaudeUsage.Read();
+            switch (link)
+            {
+                case ClaudeCodeSetup.Link.NotConnected:
+                    _claudeCard.ShowMessage("Claude Code와 아직 연결되지 않았어요. 아래 버튼을 누르면 연결돼요(설정 파일은 먼저 백업해요).",
+                        ActionChip("연결하기", "claude:connect"));
+                    return;
+                case ClaudeCodeSetup.Link.OldPath:
+                    _claudeCard.ShowMessage("예전 위치의 skondeck과 연결돼 있어서 사용량이 들어오지 않아요. 아래 버튼을 누르면 지금 skondeck으로 고쳐요.",
+                        ActionChip("다시 연결하기", "claude:connect"));
+                    return;
+                case ClaudeCodeSetup.Link.Other:
+                    if (snap == null)
+                    {
+                        _claudeCard.ShowMessage("Claude Code에 다른 상태줄이 설정돼 있어서 연결하지 않았어요. 사용법.txt의 'Claude' 부분을 봐 주세요.");
+                        return;
+                    }
+                    break;
+            }
             if (snap == null)
             {
-                _claudeCard.ShowMessage(ClaudeCodeSetup.IsConnected(out _)
-                    ? "Claude Code에서 한 번 대화하면 사용량이 떠요."
-                    : "알림 영역 메뉴의 \"Claude Code 상태줄 연결하기\"를 눌러 주세요.");
+                var call = ClaudeUsage.LastCall();
+                if (call == null)
+                    _claudeCard.ShowMessage("연결은 됐지만 Claude Code가 아직 skondeck을 부르지 않았어요. Claude Code를 완전히 껐다 다시 켠 뒤 대화를 한 번 보내 보세요. "
+                        + "Claude 데스크톱 앱 안의 Code나 WSL에서 쓰는 Claude Code는 이 연결을 안 쓸 수 있어요.",
+                        ActionChip("다시 연결하기", "claude:connect"));
+                else if (!call.Value.HadLimits)
+                    _claudeCard.ShowMessage($"Claude Code가 {call.Value.At.ToLocalTime():M/d HH:mm}에 skondeck을 불렀지만 사용량 정보가 없었어요. "
+                        + "Claude Pro·Max 계정으로 로그인한 Claude Code에서 대화를 한 번 더 보내 보세요(API 키 로그인은 사용량이 안 나와요).");
+                else
+                    _claudeCard.ShowMessage("사용량을 받았는데 저장하지 못했어요. 기록(로그)을 보내 주세요.");
                 return;
             }
             _claudeCard.ShowRows(snap.UpdatedAt, ("5시간 한도", snap.FiveHour), ("주간 한도", snap.Weekly));
@@ -749,6 +782,19 @@ namespace SkonDeck
             _sysCard.Show(_sysStats);
         }
 
+        private Border ActionChip(string text, string tag)
+        {
+            var chip = new Border
+            {
+                Background = ButtonBg, CornerRadius = new CornerRadius(12), Padding = new Thickness(18, 8, 18, 8), Margin = new Thickness(0, 10, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left, Tag = tag, Cursor = Cursors.Hand,
+                Child = new TextBlock { Text = text, FontSize = 18, FontWeight = FontWeights.SemiBold, Foreground = TextMain },
+            };
+            chip.Resources["normalBg"] = ButtonBg;
+            HookMouse(chip);
+            return chip;
+        }
+
         public void Toast(string message)
         {
             _toast.Text = message;
@@ -809,11 +855,12 @@ namespace SkonDeck
             };
         }
 
-        public void ShowMessage(string text)
+        public void ShowMessage(string text, UIElement? extra = null)
         {
             _ago.Text = "";
             _body.Children.Clear();
             _body.Children.Add(new TextBlock { Text = text, FontSize = 16, Foreground = Quiet, TextWrapping = TextWrapping.Wrap });
+            if (extra != null) _body.Children.Add(extra);
         }
 
         public void ShowRows(DateTimeOffset updated, params (string Label, UsageWindow? Window)[] rows)

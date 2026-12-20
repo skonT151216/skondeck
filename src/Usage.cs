@@ -24,11 +24,36 @@ namespace SkonDeck
     internal static class ClaudeUsage
     {
         public static string FilePath => Path.Combine(ConfigStore.Dir, "claude-usage.json");
+        /// <summary>Claude Code가 skondeck 상태줄을 마지막으로 부른 때와, 그때 사용량 정보가 있었는지(내용은 남기지 않음).</summary>
+        public static string CallPath => Path.Combine(ConfigStore.Dir, "claude-statusline-call.json");
+
+        public static (DateTimeOffset At, bool HadLimits)? LastCall()
+        {
+            try
+            {
+                if (!File.Exists(CallPath)) return null;
+                using var doc = JsonDocument.Parse(File.ReadAllText(CallPath));
+                var r = doc.RootElement;
+                return (DateTimeOffset.FromUnixTimeSeconds(r.GetProperty("at").GetInt64()), r.GetProperty("hadLimits").GetBoolean());
+            }
+            catch { return null; }
+        }
+
+        private static void RecordCall(bool hadLimits)
+        {
+            try
+            {
+                Directory.CreateDirectory(ConfigStore.Dir);
+                File.WriteAllText(CallPath, new JsonObject { ["at"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ["hadLimits"] = hadLimits }.ToJsonString());
+            }
+            catch { }
+        }
 
         /// <summary>skondeck.exe --claude-statusline 으로 실행될 때. Claude Code가 표준 입력으로 JSON을 준다.</summary>
         public static int RunStatusline()
         {
             string line = "skondeck";
+            bool hadLimits = false;
             try
             {
                 string input;
@@ -42,6 +67,7 @@ namespace SkonDeck
                     var week = ReadWindow(rl, "seven_day");
                     if (five != null || week != null)
                     {
+                        hadLimits = true;
                         // rate_limits의 숫자만 저장한다. 작업 폴더, 대화 정보 등 다른 값은 저장하지 않는다.
                         var obj = new JsonObject
                         {
@@ -64,6 +90,7 @@ namespace SkonDeck
             {
                 // 상태줄은 조용히 넘어간다
             }
+            RecordCall(hadLimits);
 
             try
             {
@@ -120,12 +147,34 @@ namespace SkonDeck
     /// <summary>Claude Code 설정(사용자 폴더\.claude\settings.json)에 skondeck 상태줄을 연결한다. 사용자가 메뉴에서 눌렀을 때만.</summary>
     internal static class ClaudeCodeSetup
     {
-        public static string SettingsPath => Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "settings.json");
+        public static string SettingsPath
+        {
+            get
+            {
+                // Claude Code는 CLAUDE_CONFIG_DIR이 있으면 그 폴더의 설정을 쓴다
+                string? dir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
+                if (string.IsNullOrWhiteSpace(dir))
+                    dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude");
+                return Path.Combine(dir, "settings.json");
+            }
+        }
 
-        public static string Command => $"\"{Environment.ProcessPath}\" --claude-statusline";
+        /// <summary>윈도우 명령창과 Git Bash 양쪽에서 돌도록 경로를 / 로 적는다.</summary>
+        public static string Command => $"\"{(Environment.ProcessPath ?? "skondeck.exe").Replace('\\', '/')}\" --claude-statusline";
 
-        /// <summary>이미 연결돼 있으면 true.</summary>
+        public enum Link { NotConnected, Here, OldPath, Other }
+
+        /// <summary>지금 연결 상태: 연결 안 됨 / 이 skondeck과 연결됨 / 예전 위치의 skondeck과 연결됨 / 다른 상태줄이 있음.</summary>
+        public static Link State()
+        {
+            IsConnected(out string? cmd);
+            if (string.IsNullOrWhiteSpace(cmd)) return Link.NotConnected;
+            if (!cmd.Contains("--claude-statusline", StringComparison.OrdinalIgnoreCase)) return Link.Other;
+            string Norm(string x) => x.Replace('\\', '/').Replace("\"", "").Trim().ToLowerInvariant();
+            return Norm(cmd) == Norm(Command) ? Link.Here : Link.OldPath;
+        }
+
+        /// <summary>skondeck 상태줄이 들어 있으면 true(위치가 달라도).</summary>
         public static bool IsConnected(out string? existing)
         {
             existing = null;
@@ -150,7 +199,8 @@ namespace SkonDeck
             {
                 if (IsConnected(out string? existing))
                 {
-                    if (existing == Command) return "이미 연결돼 있어요.";
+                    if (State() == Link.Here) return "이미 연결돼 있어요. Claude Code(터미널)에서 대화를 한 번 하면 사용량이 떠요.";
+                    // 예전 위치(zip 시험판 등)의 skondeck과 연결돼 있으면 지금 위치로 고친다
                 }
                 else if (existing != null)
                 {

@@ -223,6 +223,19 @@ namespace SkonDeck
                 if (_profile.Pages.Count > 1)
                     _props.Children.Add(Btn("이 페이지 삭제", Danger, (_, _) => DeletePage()));
 
+                _props.Children.Add(Heading("엣지 화면"));
+                var mons = Monitors.All();
+                var monItems = new List<(string V, string N)> { ("auto", "자동(가로로 긴 화면을 찾기)") };
+                foreach (var m in mons) monItems.Add((m.Index.ToString(), $"{m.Index}번 화면 {m.Bounds.Width}x{m.Bounds.Height}{(m.IsPrimary ? " (주 모니터)" : "")}"));
+                var monNames = monItems.Select(x => x.N).ToArray();
+                var curMon = monItems.FirstOrDefault(x => string.Equals(x.V, _cfg.Display.Monitor, StringComparison.OrdinalIgnoreCase));
+                _props.Children.Add(Field("skondeck을 띄울 화면", Combo(monNames, curMon.N ?? monNames[0], v =>
+                {
+                    _cfg.Display.Monitor = monItems[Array.IndexOf(monNames, v)].V;
+                    Dirty();
+                })));
+                _props.Children.Add(Note("보통은 '자동'이면 돼요. 엣지를 못 찾으면 여기서 엣지 화면 번호를 골라 저장해 주세요. 번호는 '모니터 번호 보기'와 다를 수 있어요(이 목록은 엣지를 포함해요)."));
+
                 var cal = _cfg.Calendar;
                 _props.Children.Add(Heading("달력"));
                 _props.Children.Add(Check("달력 보이기", cal.Enabled, v => { cal.Enabled = v; Dirty(); }));
