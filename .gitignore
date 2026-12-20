@@ -1,0 +1,7 @@
+release/
+publish/
+Output/
+bin/
+obj/
+*.png
+*.zip

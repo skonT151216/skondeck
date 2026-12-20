@@ -1,0 +1,860 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Threading;
+
+namespace SkonDeck
+{
+    /// <summary>
+    /// 제논 엣지에 전체화면으로 뜨는 버튼판 창.
+    /// 터치는 WM_POINTER로 직접 받아 처리하고(마우스 커서가 움직이지 않음),
+    /// 눌러도 창이 활성화되지 않게 해서(쓰던 창의 포커스를 지킴) 동작을 실행한다.
+    /// </summary>
+    internal sealed class DeckWindow : Window
+    {
+        private static readonly CultureInfo Ko = new("ko-KR");
+        private static readonly Brush Bg = Hex("#14161B");
+        private static readonly Brush PanelBg = Hex("#1D2027");
+        private static readonly Brush ButtonBg = Hex("#2A2E38");
+        private static readonly Brush ButtonPressed = Hex("#4A6FA5");
+        private static readonly Brush EmptyStroke = Hex("#262A32");
+        private static readonly Brush TextMain = Hex("#F2F3F5");
+        private static readonly Brush TextQuiet = Hex("#9AA0AA");
+        private static readonly Brush TabOn = Hex("#3B5B8C");
+        private static readonly FontFamily UiFont = new("Malgun Gothic, Segoe UI");
+        private static readonly FontFamily GlyphFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
+
+        private IntPtr _hwnd;
+        private DeckConfig? _config;
+        private ProfileConfig? _profile;
+        private string _pageId = "main";
+
+        private readonly Grid _root = new();
+        private readonly Grid _buttonGrid = new();
+        private readonly StackPanel _tabBar = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(8, 0, 8, 8) };
+        private readonly TextBlock _clock = new();
+        private readonly TextBlock _date = new();
+        private readonly TextBlock _status = new();
+        private readonly TextBlock _toast = new();
+        private readonly DispatcherTimer _toastTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+        private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+        private readonly DispatcherTimer _reloadTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
+        private readonly Dictionary<uint, Border> _pressedByPointer = new();
+        private Border? _pressedByMouse;
+        private FileSystemWatcher? _watcher;
+
+        private readonly UsageCard _codexCard = new("Codex", "\uE756", Hex("#5B9BD5"));
+        private readonly UsageCard _claudeCard = new("Claude", "\uE945", Hex("#E39A4A"));
+        private readonly DispatcherTimer _claudeTimer = new() { Interval = TimeSpan.FromSeconds(15) };
+        private readonly DispatcherTimer _codexTimer = new() { Interval = TimeSpan.FromMinutes(5) };
+        private readonly Border _leftCal = new();
+        private readonly BellView _bell = new();
+        private readonly SystemCard _sysCard = new();
+        private readonly SystemStats _sysStats = new();
+        private readonly DispatcherTimer _sysTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+        private readonly Border _rightCal = new();
+        private DateTime _calMonth = new(DateTime.Today.Year, DateTime.Today.Month, 1);
+        private DateTime _shownDay = DateTime.Today;
+        private DateTime _calSelected = DateTime.Today;
+        private List<Ical.Net.Calendar> _schedCals = new();
+        private bool _schedLoaded;
+        private string? _schedError;
+        private bool _schedBusy;
+        private readonly DispatcherTimer _schedTimer = new() { Interval = TimeSpan.FromMinutes(15) };
+        private UsageSnapshot? _codexSnap;
+        private string? _codexError;
+        private bool _codexBusy;
+
+        public DeckWindow()
+        {
+            Title = "skondeck";
+            WindowStyle = WindowStyle.None;
+            ResizeMode = ResizeMode.NoResize;
+            ShowInTaskbar = false;
+            ShowActivated = false;
+            WindowStartupLocation = WindowStartupLocation.Manual;
+            Left = 0; Top = 0; Width = 1280; Height = 360;
+            Background = Bg;
+            FontFamily = UiFont;
+            Content = BuildLayout();
+
+            _toastTimer.Tick += (_, _) => { _toast.Text = ""; _toastTimer.Stop(); };
+            ActionRunner.LateError = Toast;
+            ActionRunner.Notify = Toast;
+            ActionRunner.CurrentConfig = () => _config;
+            ActionRunner.PersistConfig = cfg => { ConfigStore.Save(cfg); ReloadConfig(false); };
+            _clockTimer.Tick += (_, _) => UpdateClock();
+            _reloadTimer.Tick += (_, _) => { _reloadTimer.Stop(); ReloadConfig(true); };
+
+            SourceInitialized += OnSourceInitialized;
+            _claudeTimer.Tick += (_, _) => { RefreshClaude(); ShowCodex(); };
+            _codexTimer.Tick += async (_, _) => await RefreshCodexAsync();
+            _schedTimer.Tick += async (_, _) => await RefreshScheduleAsync();
+            _sysTimer.Tick += (_, _) => RefreshSystem();
+            Loaded += async (_, _) =>
+            {
+                UpdateClock(); _clockTimer.Start();
+                RefreshClaude(); _claudeTimer.Start();
+                _codexTimer.Start();
+                _schedTimer.Start();
+                RefreshSystem(); _sysTimer.Start();
+                await RefreshCodexAsync();
+            };
+            Closed += (_, _) => _watcher?.Dispose();
+
+            ReloadConfig(false);
+            WatchConfig();
+        }
+
+        // ───────────── 화면 구성 ─────────────
+
+        private UIElement BuildLayout()
+        {
+            _root.Margin = new Thickness(12);
+            _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(560, GridUnitType.Star) });
+            _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1400, GridUnitType.Star) });
+            _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(600, GridUnitType.Star) });
+
+            // 왼쪽: 시계(+ 달력). 내용이 넘치면 Viewbox가 알맞게 줄인다
+            _clock.FontSize = 76; _clock.FontWeight = FontWeights.Bold; _clock.Foreground = TextMain; _clock.HorizontalAlignment = HorizontalAlignment.Center;
+            _date.FontSize = 26; _date.Foreground = TextQuiet; _date.Margin = new Thickness(0, 4, 0, 0); _date.HorizontalAlignment = HorizontalAlignment.Center;
+            _leftCal.Margin = new Thickness(0, 24, 0, 0);
+            var left = Panel(new Viewbox
+            {
+                StretchDirection = StretchDirection.DownOnly, Margin = new Thickness(16),
+                Child = new StackPanel { Width = 480, Children = { _clock, _date, _bell.Root, _leftCal } },
+            });
+            Grid.SetColumn(left, 0);
+            _root.Children.Add(left);
+
+            // 가운데: 페이지 탭 + 버튼판
+            var center = new DockPanel { Margin = new Thickness(12, 0, 12, 0) };
+            DockPanel.SetDock(_tabBar, Dock.Top);
+            center.Children.Add(_tabBar);
+            center.Children.Add(_buttonGrid);
+            Grid.SetColumn(center, 1);
+            _root.Children.Add(center);
+
+            // 오른쪽: 사용량(Codex, Claude)과 상태·알림
+            var titleText = new TextBlock { Text = "skondeck", FontSize = 24, FontWeight = FontWeights.Bold, Foreground = TextMain, VerticalAlignment = VerticalAlignment.Center };
+            var editButton = new Border
+            {
+                Background = ButtonBg, CornerRadius = new CornerRadius(12), Padding = new Thickness(16, 6, 16, 6), Tag = "edit", Cursor = Cursors.Hand,
+                Child = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Children =
+                    {
+                        new TextBlock { Text = "\uE713", FontFamily = GlyphFont, FontSize = 18, Foreground = TextMain, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) },
+                        new TextBlock { Text = "편집", FontSize = 18, Foreground = TextMain, VerticalAlignment = VerticalAlignment.Center },
+                    },
+                },
+            };
+            editButton.Resources["normalBg"] = ButtonBg;
+            HookMouse(editButton);
+            DockPanel.SetDock(editButton, Dock.Right);
+            var title = new DockPanel { Children = { editButton, titleText } };
+            _status.FontSize = 15; _status.Foreground = TextQuiet; _status.TextWrapping = TextWrapping.Wrap; _status.Margin = new Thickness(0, 4, 0, 0);
+            _toast.FontSize = 18; _toast.Foreground = Hex("#FFC970"); _toast.TextWrapping = TextWrapping.Wrap; _toast.Margin = new Thickness(0, 12, 0, 0);
+            _rightCal.Margin = new Thickness(0, 16, 0, 0);
+            var right = Panel(new Viewbox
+            {
+                StretchDirection = StretchDirection.DownOnly, Margin = new Thickness(24, 20, 24, 20),
+                Child = new StackPanel { Width = 520, Children = { title, _status, _rightCal, _sysCard.Root, _codexCard.Root, _claudeCard.Root, _toast } },
+            });
+            Grid.SetColumn(right, 2);
+            _root.Children.Add(right);
+
+            return _root;
+        }
+
+        private static Border Panel(UIElement child) => new()
+        {
+            Background = PanelBg,
+            CornerRadius = new CornerRadius(20),
+            Child = child,
+        };
+
+        private void BuildPage()
+        {
+            _buttonGrid.Children.Clear();
+            _buttonGrid.RowDefinitions.Clear();
+            _buttonGrid.ColumnDefinitions.Clear();
+            _tabBar.Children.Clear();
+            _pressedByPointer.Clear();
+            _pressedByMouse = null;
+
+            if (_profile == null) return;
+            PageConfig? page = _profile.Pages.Find(p => p.Id == _pageId) ?? (_profile.Pages.Count > 0 ? _profile.Pages[0] : null);
+            if (page == null) return;
+            _pageId = page.Id;
+
+            // 페이지가 둘 이상이면 위쪽에 탭을 보여 준다
+            _tabBar.Visibility = _profile.Pages.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var p in _profile.Pages)
+            {
+                var tab = new Border
+                {
+                    Background = p.Id == _pageId ? TabOn : PanelBg,
+                    CornerRadius = new CornerRadius(14),
+                    Padding = new Thickness(26, 10, 26, 10),
+                    Margin = new Thickness(0, 0, 10, 0),
+                    Tag = "page:" + p.Id,
+                    Child = new TextBlock { Text = p.Name, FontSize = 22, Foreground = TextMain },
+                };
+                HookMouse(tab);
+                _tabBar.Children.Add(tab);
+            }
+
+            int cols = Math.Clamp(page.Grid.Cols, 1, 12);
+            int rows = Math.Clamp(page.Grid.Rows, 1, 6);
+            for (int c = 0; c < cols; c++) _buttonGrid.ColumnDefinitions.Add(new ColumnDefinition());
+            for (int r = 0; r < rows; r++) _buttonGrid.RowDefinitions.Add(new RowDefinition());
+
+            // 빈칸 표시
+            for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++)
+            {
+                var slot = new Border { BorderBrush = EmptyStroke, BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(20), Margin = new Thickness(8) };
+                Grid.SetColumn(slot, c); Grid.SetRow(slot, r);
+                _buttonGrid.Children.Add(slot);
+            }
+
+            foreach (var b in page.Buttons)
+            {
+                int c = b.Pos.Length > 0 ? b.Pos[0] : 0;
+                int r = b.Pos.Length > 1 ? b.Pos[1] : 0;
+                if (c < 0 || c >= cols || r < 0 || r >= rows)
+                {
+                    Log.Write($"버튼 위치가 화면 밖이에요: {b.Label} [{c},{r}]");
+                    continue;
+                }
+                var el = MakeButton(b);
+                Grid.SetColumn(el, c); Grid.SetRow(el, r);
+                if (b.Span is { Length: 2 })
+                {
+                    Grid.SetColumnSpan(el, Math.Clamp(b.Span[0], 1, cols - c));
+                    Grid.SetRowSpan(el, Math.Clamp(b.Span[1], 1, rows - r));
+                }
+                _buttonGrid.Children.Add(el);
+            }
+        }
+
+        private Border MakeButton(ButtonConfig b)
+        {
+            var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
+
+            ImageSource? icon = IconLoader.Load(b);
+            if (icon != null)
+            {
+                stack.Children.Add(new Image { Source = icon, Width = 72, Height = 72, Margin = new Thickness(0, 0, 0, 10) });
+            }
+            else
+            {
+                string glyph = !string.IsNullOrEmpty(b.Glyph) ? b.Glyph
+                    : string.Equals(b.Action.Type, "openUrl", StringComparison.OrdinalIgnoreCase) ? "\uE71B"
+                    : string.Equals(b.Action.Type, "openPage", StringComparison.OrdinalIgnoreCase) ? "\uE8B7"
+                    : string.Equals(b.Action.Type, "paste", StringComparison.OrdinalIgnoreCase) ? "\uE77F"
+                    : string.Equals(b.Action.Type, "multi", StringComparison.OrdinalIgnoreCase) ? "\uE8A9"
+                    : string.Equals(b.Action.Type, "window", StringComparison.OrdinalIgnoreCase) ? "\uE740"
+                    : string.Equals(b.Action.Type, "tile", StringComparison.OrdinalIgnoreCase) ? "\uF0E2"
+                    : string.Equals(b.Action.Type, "layoutSave", StringComparison.OrdinalIgnoreCase) ? "\uE74E"
+                    : string.Equals(b.Action.Type, "layoutRestore", StringComparison.OrdinalIgnoreCase) ? "\uE7A7"
+                    : "\uE8A7";
+                stack.Children.Add(new TextBlock
+                {
+                    Text = glyph, FontFamily = GlyphFont, FontSize = 58, Foreground = TextMain,
+                    HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 10),
+                });
+            }
+
+            stack.Children.Add(new TextBlock
+            {
+                Text = b.Label, FontSize = 24, FontWeight = FontWeights.SemiBold, Foreground = TextMain,
+                HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+
+            var normal = string.IsNullOrWhiteSpace(b.Color) ? ButtonBg : (TryHex(b.Color) ?? ButtonBg);
+            var border = new Border
+            {
+                Background = normal,
+                CornerRadius = new CornerRadius(20),
+                Margin = new Thickness(8),
+                Child = stack,
+                Tag = b,
+                Cursor = Cursors.Hand,
+            };
+            border.Resources["normalBg"] = normal;
+            HookMouse(border);
+            return border;
+        }
+
+        // ───────────── 입력 처리 ─────────────
+
+        /// <summary>마우스로 눌렀을 때(편의용). 터치는 WndProc에서 따로 처리한다.</summary>
+        private void HookMouse(Border el)
+        {
+            el.MouseLeftButtonDown += (_, e) => { _pressedByMouse = el; SetPressed(el, true); e.Handled = true; };
+            el.MouseLeftButtonUp += (_, e) =>
+            {
+                if (_pressedByMouse == el) { SetPressed(el, false); _pressedByMouse = null; RunTarget(el); }
+                e.Handled = true;
+            };
+            el.MouseLeave += (_, _) => { if (_pressedByMouse == el) { SetPressed(el, false); _pressedByMouse = null; } };
+        }
+
+        private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            switch (msg)
+            {
+                case Native.WM_MOUSEACTIVATE:
+                    // 눌러도 창을 활성화하지 않는다 → 쓰던 창이 계속 포커스를 가진다
+                    handled = true;
+                    return new IntPtr(Native.MA_NOACTIVATE);
+
+                case Native.WM_POINTERACTIVATE:
+                    handled = true;
+                    return new IntPtr(Native.PA_NOACTIVATE);
+
+                case Native.WM_POINTERDOWN:
+                case Native.WM_POINTERUPDATE:
+                case Native.WM_POINTERUP:
+                case Native.WM_POINTERCAPTURECHANGED:
+                case Native.WM_POINTERENTER:
+                case Native.WM_POINTERLEAVE:
+                case Native.WM_POINTERWHEEL:
+                case Native.WM_POINTERHWHEEL:
+                {
+                    uint id = Native.PointerId(wParam);
+                    if (Native.GetPointerType(id, out uint type) && type == Native.PT_MOUSE)
+                        return IntPtr.Zero; // 진짜 마우스는 윈도우 기본 처리에 맡긴다
+
+                    // 터치·펜: 직접 처리하고 기본 처리로 넘기지 않는다 → 마우스 커서로 바뀌지 않음
+                    handled = true;
+                    OnTouch(msg, id, Native.LowX(lParam), Native.HighY(lParam));
+                    return IntPtr.Zero;
+                }
+
+                case Native.WM_DISPLAYCHANGE:
+                    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => RepositionLater(TimeSpan.FromSeconds(1))));
+                    break;
+
+                case Native.WM_DPICHANGED:
+                    // WPF가 크기를 바꾼 뒤 다시 엣지 화면에 꽉 맞춘다
+                    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(Reposition));
+                    break;
+            }
+            return IntPtr.Zero;
+        }
+
+        private void OnTouch(int msg, uint id, int screenX, int screenY)
+        {
+            try
+            {
+                switch (msg)
+                {
+                    case Native.WM_POINTERDOWN:
+                    {
+                        var el = HitTarget(screenX, screenY);
+                        if (el != null) { _pressedByPointer[id] = el; SetPressed(el, true); }
+                        break;
+                    }
+                    case Native.WM_POINTERUPDATE:
+                    {
+                        if (_pressedByPointer.TryGetValue(id, out var el) && HitTarget(screenX, screenY) != el)
+                        {
+                            SetPressed(el, false);
+                            _pressedByPointer.Remove(id); // 손가락이 버튼 밖으로 나가면 취소
+                        }
+                        break;
+                    }
+                    case Native.WM_POINTERUP:
+                    {
+                        if (_pressedByPointer.Remove(id, out var el))
+                        {
+                            SetPressed(el, false);
+                            if (HitTarget(screenX, screenY) == el) RunTarget(el);
+                        }
+                        break;
+                    }
+                    case Native.WM_POINTERCAPTURECHANGED:
+                    case Native.WM_POINTERLEAVE:
+                    {
+                        if (_pressedByPointer.Remove(id, out var el)) SetPressed(el, false);
+                        break;
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Write("터치 처리 오류: " + ex);
+            }
+        }
+
+        /// <summary>화면 좌표(실제 픽셀)에 있는 버튼이나 탭을 찾는다.</summary>
+        private Border? HitTarget(int screenX, int screenY)
+        {
+            if (PresentationSource.FromVisual(_root) == null) return null;
+            Point p = _root.PointFromScreen(new Point(screenX, screenY));
+            var hit = _root.InputHitTest(p) as DependencyObject;
+            while (hit != null)
+            {
+                if (hit is Border b && (b.Tag is ButtonConfig || b.Tag is string)) return b;
+                hit = hit is Visual || hit is System.Windows.Media.Media3D.Visual3D
+                    ? VisualTreeHelper.GetParent(hit)
+                    : LogicalTreeHelper.GetParent(hit);
+            }
+            return null;
+        }
+
+        private static void SetPressed(Border el, bool pressed)
+        {
+            if (el.Tag is ButtonConfig)
+                el.Background = pressed ? ButtonPressed : (Brush)el.Resources["normalBg"];
+            else
+                el.Opacity = pressed ? 0.6 : 1.0;
+        }
+
+        private void RunTarget(Border el)
+        {
+            if (el.Tag is string cal && cal.StartsWith("cal:", StringComparison.Ordinal))
+            {
+                var today = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1);
+                if (cal.StartsWith("cal:day:", StringComparison.Ordinal))
+                {
+                    if (DateTime.TryParse(cal.Substring(8), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var day))
+                        _calSelected = day;
+                    RefreshCalendar();
+                    return;
+                }
+                _calMonth = cal switch
+                {
+                    "cal:prev" => _calMonth.AddMonths(-1),
+                    "cal:next" => _calMonth.AddMonths(1),
+                    _ => today,
+                };
+                if (cal == "cal:today") _calSelected = DateTime.Today;
+                RefreshCalendar();
+                return;
+            }
+            if (el.Tag is string e && e == "edit")
+            {
+                OpenEditor(true);
+                return;
+            }
+            if (el.Tag is string s && s.StartsWith("page:", StringComparison.Ordinal))
+            {
+                ShowPage(s.Substring(5));
+                return;
+            }
+            if (el.Tag is ButtonConfig b)
+            {
+                string? error = ActionRunner.Run(b, ShowPage);
+                if (error != null) Toast(error);
+            }
+        }
+
+        private void ShowPage(string id)
+        {
+            if (_profile?.Pages.Exists(p => p.Id == id) != true)
+            {
+                Toast($"'{id}' 페이지가 설정에 없어요.");
+                return;
+            }
+            _pageId = id;
+            BuildPage();
+        }
+
+        // ───────────── 창 위치 ─────────────
+
+        private void OnSourceInitialized(object? sender, EventArgs e)
+        {
+            _hwnd = new WindowInteropHelper(this).Handle;
+            HwndSource.FromHwnd(_hwnd)?.AddHook(WndProc);
+
+            // Alt+Tab 목록에 나오지 않게
+            long ex = Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64();
+            ex = (ex | Native.WS_EX_TOOLWINDOW) & ~Native.WS_EX_APPWINDOW;
+            Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, new IntPtr(ex));
+
+            Reposition();
+            // 모니터 배율이 바뀌는 이동이면 WPF가 한 번 더 크기를 조정하므로 다시 맞춘다
+            RepositionLater(TimeSpan.FromMilliseconds(400));
+        }
+
+        public void Reposition()
+        {
+            if (_hwnd == IntPtr.Zero) return;
+            var all = Monitors.All();
+            var target = Monitors.Pick(all, _config?.Display.Monitor);
+            IntPtr z = (_config?.Display.Topmost ?? true) ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST;
+
+            if (target != null)
+            {
+                var r = target.Bounds;
+                Native.SetWindowPos(_hwnd, z, r.Left, r.Top, r.Width, r.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+                _status.Text = $"엣지 화면: {target.Bounds.Width}x{target.Bounds.Height} ({target.Index}번 모니터)";
+                Log.Write("엣지 화면 위치 맞춤: " + target);
+            }
+            else
+            {
+                // 엣지를 못 찾으면 주 모니터에 작은 창으로 띄워 시험할 수 있게 한다
+                var primary = all.Find(m => m.IsPrimary) ?? (all.Count > 0 ? all[0] : null);
+                if (primary != null)
+                {
+                    var r = primary.Bounds;
+                    int w = Math.Min(1280, r.Width), h = Math.Min(360, r.Height);
+                    Native.SetWindowPos(_hwnd, z, r.Left + 40, r.Bottom - h - 80, w, h, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+                }
+                _status.Text = "엣지 화면을 찾지 못해 작은 창으로 띄웠어요. 엣지 연결을 확인해 주세요.";
+                Log.Write("엣지 화면을 못 찾음. 모니터 목록: " + string.Join(" / ", all));
+            }
+        }
+
+        private void RepositionLater(TimeSpan delay)
+        {
+            var t = new DispatcherTimer { Interval = delay };
+            t.Tick += (_, _) => { t.Stop(); Reposition(); };
+            t.Start();
+        }
+
+        // ───────────── 설정 ─────────────
+
+        public void ReloadConfig(bool showToast)
+        {
+            ExeResolver.ClearCache();
+            var cfg = ConfigStore.Load(out string? error);
+            if (cfg == null)
+            {
+                Toast((error ?? "설정을 읽지 못했어요.") + (_config != null ? " 이전 설정으로 계속 써요." : ""));
+                if (_config != null) return;
+                cfg = new DeckConfig { Profiles = { new ProfileConfig { Pages = { new PageConfig() } } } };
+            }
+
+            _config = cfg;
+            _profile = cfg.Profiles.Find(p => p.Name == cfg.ActiveProfile) ?? cfg.Profiles[0];
+            BuildPage();
+            Reposition();
+            _codexTimer.Interval = TimeSpan.FromMinutes(Math.Max(2, cfg.Usage.CodexRefreshMinutes));
+            _schedTimer.Interval = TimeSpan.FromMinutes(Math.Max(5, cfg.Calendar.ScheduleRefreshMinutes));
+            RefreshCalendar();
+            _ = RefreshScheduleAsync();
+            RefreshClaude();
+            ShowCodex();
+            UpdateBell(DateTime.Now);
+            RefreshSystem();
+            if (showToast && error == null) Toast("설정을 다시 불러왔어요.");
+        }
+
+        private void WatchConfig()
+        {
+            try
+            {
+                Directory.CreateDirectory(ConfigStore.Dir);
+                _watcher = new FileSystemWatcher(ConfigStore.Dir, "config.json")
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
+                    EnableRaisingEvents = true,
+                };
+                FileSystemEventHandler onChange = (_, _) => Dispatcher.BeginInvoke(new Action(() => { _reloadTimer.Stop(); _reloadTimer.Start(); }));
+                _watcher.Changed += onChange;
+                _watcher.Created += onChange;
+                _watcher.Renamed += (_, _) => Dispatcher.BeginInvoke(new Action(() => { _reloadTimer.Stop(); _reloadTimer.Start(); }));
+            }
+            catch (Exception ex)
+            {
+                Log.Write("설정 파일 감시 실패: " + ex.Message);
+            }
+        }
+
+        // ───────────── 편집 화면 ─────────────
+
+        private EditorWindow? _editor;
+
+        /// <summary>편집 화면을 연다. 버튼판의 "편집"에서 열면 엣지 위에, 메뉴에서 열면 주 모니터에 뜬다.</summary>
+        public void OpenEditor(bool onEdge)
+        {
+            if (_editor != null) { _editor.Activate(); return; }
+            if (_config == null) { Toast("설정을 읽지 못해 편집 화면을 열 수 없어요."); return; }
+            _editor = new EditorWindow(_config, cfg =>
+            {
+                ConfigStore.Save(cfg);
+                ReloadConfig(false);
+            }, onEdge);
+            _editor.Closed += (_, _) => _editor = null;
+            _editor.Show();
+            _editor.Activate();
+        }
+
+        // ───────────── 사용량 ─────────────
+
+        /// <summary>Claude Code 상태줄이 저장한 파일을 읽어 보여 준다.</summary>
+        public void RefreshClaude()
+        {
+            bool on = _config?.Usage.Claude ?? true;
+            _claudeCard.Root.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            if (!on) return;
+
+            var snap = ClaudeUsage.Read();
+            if (snap == null)
+            {
+                _claudeCard.ShowMessage(ClaudeCodeSetup.IsConnected(out _)
+                    ? "Claude Code에서 한 번 대화하면 사용량이 떠요."
+                    : "알림 영역 메뉴의 \"Claude Code 상태줄 연결하기\"를 눌러 주세요.");
+                return;
+            }
+            _claudeCard.ShowRows(snap.UpdatedAt, ("5시간 한도", snap.FiveHour), ("주간 한도", snap.Weekly));
+        }
+
+        /// <summary>Codex 사용량을 OpenAI에서 가져온다(비공식 방식).</summary>
+        public async System.Threading.Tasks.Task RefreshCodexAsync()
+        {
+            bool on = _config?.Usage.Codex ?? true;
+            _codexCard.Root.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            if (!on || _codexBusy) return;
+            _codexBusy = true;
+            try
+            {
+                using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
+                var (snap, err) = await CodexUsage.FetchAsync(cts.Token);
+                if (snap != null) { _codexSnap = snap; _codexError = null; }
+                else _codexError = err ?? "가져오기 실패";
+            }
+            finally
+            {
+                _codexBusy = false;
+                ShowCodex();
+            }
+        }
+
+        private void ShowCodex()
+        {
+            bool on = _config?.Usage.Codex ?? true;
+            _codexCard.Root.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            if (!on) return;
+            if (_codexError != null) { _codexCard.ShowMessage(_codexError); return; }
+            if (_codexSnap == null) { _codexCard.ShowMessage("가져오는 중…"); return; }
+            if (_codexSnap.FiveHour != null)
+                _codexCard.ShowRows(_codexSnap.UpdatedAt, ("5시간 한도", _codexSnap.FiveHour), ("주간 한도", _codexSnap.Weekly));
+            else
+                _codexCard.ShowRows(_codexSnap.UpdatedAt, ("주간 한도", _codexSnap.Weekly));
+        }
+
+        // ───────────── 기타 ─────────────
+
+        /// <summary>달력을 설정한 자리(왼쪽 또는 오른쪽)에 그린다.</summary>
+        private void RefreshCalendar()
+        {
+            _leftCal.Child = null;
+            _rightCal.Child = null;
+            var c = _config?.Calendar;
+            bool on = c?.Enabled ?? true;
+            bool right = string.Equals(c?.Position, "right", StringComparison.OrdinalIgnoreCase);
+            _leftCal.Visibility = on && !right ? Visibility.Visible : Visibility.Collapsed;
+            _rightCal.Visibility = on && right ? Visibility.Visible : Visibility.Collapsed;
+            _clock.FontSize = on && !right ? 64 : 76;
+            if (!on) return;
+            try
+            {
+                bool connected = c != null && c.IcsUrls.Exists(u => !string.IsNullOrWhiteSpace(u));
+                Dictionary<DateTime, List<ScheduleItem>>? events = null;
+                if (connected && _schedLoaded)
+                    events = Schedule.Occurrences(_schedCals, _calMonth, _calMonth.AddMonths(1));
+                var view = CalendarView.Build(_calMonth, DateTime.Today, _calSelected, c?.ExtraHolidays, events, connected, _schedError, HookMouse);
+                if (right) _rightCal.Child = view; else _leftCal.Child = view;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("달력 그리기 실패: " + ex.Message);
+            }
+        }
+
+        /// <summary>구글 캘린더(iCal 비공개 주소)에서 일정을 다시 받는다. 연결 안 했으면 달력만 보인다.</summary>
+        public async System.Threading.Tasks.Task RefreshScheduleAsync()
+        {
+            var urls = _config?.Calendar.IcsUrls.FindAll(u => !string.IsNullOrWhiteSpace(u)) ?? new List<string>();
+            if (urls.Count == 0 || !(_config?.Calendar.Enabled ?? false))
+            {
+                _schedCals = new(); _schedLoaded = false; _schedError = null;
+                return;
+            }
+            if (_schedBusy) return;
+            _schedBusy = true;
+            try
+            {
+                using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(60));
+                var (cals, err) = await Schedule.FetchAsync(urls, cts.Token);
+                if (cals.Count > 0 || err == null) { _schedCals = cals; _schedLoaded = true; }
+                _schedError = err;
+            }
+            finally
+            {
+                _schedBusy = false;
+                RefreshCalendar();
+            }
+        }
+
+        private void UpdateClock()
+        {
+            var now = DateTime.Now;
+            if (now.Date != _shownDay)
+            {
+                // 날짜가 바뀌면 오늘 표시를 옮기고 이번 달로 돌아온다
+                _shownDay = now.Date;
+                _calMonth = new DateTime(now.Year, now.Month, 1);
+                _calSelected = now.Date;
+                RefreshCalendar();
+            }
+            _clock.Text = now.ToString("tt h:mm", Ko);
+            UpdateBell(now);
+            _date.Text = now.ToString("M월 d일 (ddd)", Ko);
+        }
+
+        /// <summary>교시 타이머를 지금 시각에 맞춘다. 공휴일·더할 휴일에는 쉬는 날로 보인다.</summary>
+        private void UpdateBell(DateTime now)
+        {
+            try
+            {
+                var bell = _config?.Bell;
+                if (bell == null) { _bell.Show(null); return; }
+                string? holiday = null;
+                if (KoreanHolidays.ForYear(now.Year, _config?.Calendar.ExtraHolidays).TryGetValue(now.Date, out var h)) holiday = h;
+                _bell.Show(Bell.State(bell, now, holiday));
+            }
+            catch (Exception ex)
+            {
+                _bell.Show(null);
+                Log.Write("교시 타이머 실패: " + ex.GetType().Name);
+            }
+        }
+
+        private void RefreshSystem()
+        {
+            bool on = _config?.SystemInfo.Enabled ?? true;
+            _sysCard.Root.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            if (!on) return;
+            _sysStats.Sample();
+            _sysCard.Show(_sysStats);
+        }
+
+        public void Toast(string message)
+        {
+            _toast.Text = message;
+            _toastTimer.Stop();
+            _toastTimer.Start();
+            Log.Write("알림: " + message);
+        }
+
+        private static SolidColorBrush Hex(string hex)
+        {
+            var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            b.Freeze();
+            return b;
+        }
+
+        private static Brush? TryHex(string hex)
+        {
+            try { return Hex(hex.Trim()); } catch { return null; }
+        }
+    }
+
+    /// <summary>오른쪽 패널의 사용량 칸 하나(이름, 갱신 시각, 한도 막대들).</summary>
+    internal sealed class UsageCard
+    {
+        private static readonly Brush Main = Frozen("#F2F3F5");
+        private static readonly Brush Quiet = Frozen("#9AA0AA");
+        private static readonly Brush Track = Frozen("#2E333D");
+        private static readonly Brush Good = Frozen("#7FD18B");
+        private static readonly System.Globalization.CultureInfo Ko = new("ko-KR");
+
+        public Border Root { get; }
+        private readonly TextBlock _ago = new() { FontSize = 14, Foreground = Good, VerticalAlignment = VerticalAlignment.Center };
+        private readonly StackPanel _body = new();
+        private readonly Brush _color;
+
+        public UsageCard(string name, string glyph, Brush color)
+        {
+            _color = color;
+            var header = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            DockPanel.SetDock(_ago, Dock.Right);
+            header.Children.Add(_ago);
+            header.Children.Add(new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Children =
+                {
+                    new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 20, Foreground = color, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) },
+                    new TextBlock { Text = name, FontSize = 22, FontWeight = FontWeights.Bold, Foreground = Main, VerticalAlignment = VerticalAlignment.Center },
+                },
+            });
+            Root = new Border
+            {
+                Background = Frozen("#252932"),
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(18, 14, 18, 14),
+                Margin = new Thickness(0, 16, 0, 0),
+                Child = new StackPanel { Children = { header, _body } },
+            };
+        }
+
+        public void ShowMessage(string text)
+        {
+            _ago.Text = "";
+            _body.Children.Clear();
+            _body.Children.Add(new TextBlock { Text = text, FontSize = 16, Foreground = Quiet, TextWrapping = TextWrapping.Wrap });
+        }
+
+        public void ShowRows(DateTimeOffset updated, params (string Label, UsageWindow? Window)[] rows)
+        {
+            _ago.Text = "● " + Ago(updated);
+            _body.Children.Clear();
+            foreach (var (label, w) in rows)
+            {
+                if (w == null) continue;
+                bool reset = w.ResetsAt is { } r && r <= DateTimeOffset.UtcNow;
+                double pct = reset ? 0 : w.Percent;
+
+                var top = new DockPanel { Margin = new Thickness(0, 6, 0, 4) };
+                var pctText = new TextBlock { Text = reset ? "초기화됨" : $"{pct:0}%", FontSize = 18, FontWeight = FontWeights.SemiBold, Foreground = Main };
+                DockPanel.SetDock(pctText, Dock.Right);
+                top.Children.Add(pctText);
+                top.Children.Add(new TextBlock { Text = label, FontSize = 17, Foreground = Main });
+
+                var bar = new Grid { Height = 10 };
+                bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(pct, 0.001), GridUnitType.Star) });
+                bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Max(100 - pct, 0.001), GridUnitType.Star) });
+                var track = new Border { Background = Track, CornerRadius = new CornerRadius(5) };
+                Grid.SetColumnSpan(track, 2);
+                bar.Children.Add(track);
+                if (pct > 0) bar.Children.Add(new Border { Background = _color, CornerRadius = new CornerRadius(5) });
+
+                _body.Children.Add(top);
+                _body.Children.Add(bar);
+                if (!reset && w.ResetsAt is { } at)
+                    _body.Children.Add(new TextBlock { Text = at.ToLocalTime().ToString("M/d tt h:mm", Ko) + " 초기화", FontSize = 13, Foreground = Quiet, Margin = new Thickness(0, 3, 0, 0) });
+            }
+        }
+
+        private static string Ago(DateTimeOffset t)
+        {
+            var d = DateTimeOffset.UtcNow - t;
+            if (d.TotalMinutes < 1) return "방금";
+            if (d.TotalHours < 1) return $"{(int)d.TotalMinutes}분 전";
+            if (d.TotalDays < 1) return $"{(int)d.TotalHours}시간 전";
+            return $"{(int)d.TotalDays}일 전";
+        }
+
+        private static SolidColorBrush Frozen(string hex)
+        {
+            var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            b.Freeze();
+            return b;
+        }
+    }
+}

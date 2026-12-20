@@ -1,0 +1,71 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using WF = System.Windows.Forms;
+
+namespace SkonDeck
+{
+    /// <summary>작업 표시줄 오른쪽(알림 영역) 아이콘과 메뉴.</summary>
+    internal sealed class TrayIcon : IDisposable
+    {
+        private readonly WF.NotifyIcon _icon;
+
+        public TrayIcon(DeckWindow window)
+        {
+            var menu = new WF.ContextMenuStrip();
+            menu.Items.Add("편집하기", null, (_, _) => window.Dispatcher.Invoke(() => window.OpenEditor(false)));
+            menu.Items.Add("설정 파일 열기", null, (_, _) => Open("notepad.exe", Quote(ConfigStore.FilePath)));
+            menu.Items.Add("설정 폴더 열기", null, (_, _) => Open("explorer.exe", Quote(ConfigStore.Dir)));
+            menu.Items.Add("설정 다시 불러오기", null, (_, _) => window.Dispatcher.Invoke(() => window.ReloadConfig(true)));
+            menu.Items.Add("엣지 화면 다시 찾기", null, (_, _) => window.Dispatcher.Invoke(window.Reposition));
+            menu.Items.Add(new WF.ToolStripSeparator());
+            menu.Items.Add("Claude Code 상태줄 연결하기", null, (_, _) => window.Dispatcher.Invoke(() => ConnectClaude(window)));
+            menu.Items.Add("사용량 지금 새로 고치기", null, (_, _) => window.Dispatcher.Invoke(async () =>
+            {
+                window.RefreshClaude();
+                await window.RefreshCodexAsync();
+            }));
+            menu.Items.Add(new WF.ToolStripSeparator());
+            menu.Items.Add($"업데이트 확인 (지금 {Updater.CurrentText})", null, (_, _) => window.Dispatcher.Invoke(async () => await Updater.CheckAndAskAsync(manual: true)));
+            menu.Items.Add("기록(로그) 보기", null, (_, _) => { if (File.Exists(Log.FilePath)) Open("notepad.exe", Quote(Log.FilePath)); });
+            menu.Items.Add(new WF.ToolStripSeparator());
+            menu.Items.Add("종료", null, (_, _) => window.Dispatcher.Invoke(() => System.Windows.Application.Current.Shutdown()));
+
+            _icon = new WF.NotifyIcon
+            {
+                Icon = System.Drawing.SystemIcons.Application,
+                Text = "skondeck",
+                ContextMenuStrip = menu,
+                Visible = true,
+            };
+            _icon.DoubleClick += (_, _) => window.Dispatcher.Invoke(() => window.OpenEditor(false));
+        }
+
+        private static void ConnectClaude(DeckWindow window)
+        {
+            var answer = System.Windows.MessageBox.Show(
+                "Claude Code 설정 파일(사용자 폴더\\.claude\\settings.json)에 skondeck 상태줄을 추가할까요?\n\n"
+                + "바꾸기 전에 같은 폴더에 백업을 만들어요. 다른 상태줄이 이미 있으면 바꾸지 않아요.\n"
+                + "skondeck.exe를 다른 폴더로 옮기면 다시 연결해야 해요.",
+                "skondeck", System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Question);
+            if (answer != System.Windows.MessageBoxResult.Yes) return;
+            string result = ClaudeCodeSetup.Connect();
+            System.Windows.MessageBox.Show(result, "skondeck");
+            window.RefreshClaude();
+        }
+
+        private static void Open(string file, string args)
+        {
+            try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true }); }
+            catch (Exception ex) { Log.Write($"열기 실패: {file} {args}: {ex.Message}"); }
+        }
+
+        private static string Quote(string s) => $"\"{s}\"";
+
+        public void Dispose()
+        {
+            _icon.Visible = false;
+            _icon.Dispose();
+        }
+    }
+}

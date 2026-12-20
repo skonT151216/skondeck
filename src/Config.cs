@@ -1,0 +1,351 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace SkonDeck
+{
+    public sealed class DeckConfig
+    {
+        public int Version { get; set; } = 1;
+        public string ActiveProfile { get; set; } = "학교";
+        public DisplayConfig Display { get; set; } = new();
+        public UsageConfig Usage { get; set; } = new();
+        public CalendarConfig Calendar { get; set; } = new();
+        public BellConfig Bell { get; set; } = new();
+        public SystemInfoConfig SystemInfo { get; set; } = new();
+        /// <summary>"창 배치 저장" 버튼으로 저장한 창 배치들.</summary>
+        public List<WindowLayout> WindowLayouts { get; set; } = new();
+        public List<ProfileConfig> Profiles { get; set; } = new();
+    }
+
+    /// <summary>달력 칸.</summary>
+    public sealed class CalendarConfig
+    {
+        public bool Enabled { get; set; } = true;
+        /// <summary>"left"(시계 아래) 또는 "right"(사용량 위).</summary>
+        public string Position { get; set; } = "left";
+        /// <summary>학교 재량휴업일 등 더할 휴일. "2027-03-02 재량휴업일" 형식.</summary>
+        public List<string> ExtraHolidays { get; set; } = new();
+        /// <summary>구글 캘린더 "iCal 형식의 비공개 주소"들. 남이 알면 일정이 보이니 이 파일을 나누지 말 것.</summary>
+        public List<string> IcsUrls { get; set; } = new();
+        /// <summary>일정을 몇 분마다 새로 받을지. 최소 5분.</summary>
+        public int ScheduleRefreshMinutes { get; set; } = 15;
+    }
+
+    /// <summary>교시 타이머(시정표). 왼쪽 시계 아래에 지금 몇 교시인지, 종까지 몇 분 남았는지 보여 준다.</summary>
+    public sealed class BellConfig
+    {
+        public bool Enabled { get; set; } = true;
+        /// <summary>요일별 시정표. 한 요일이 여러 시정표에 있으면 앞의 것을 쓴다.</summary>
+        public List<BellSet> Sets { get; set; } = BellSet.SchoolDefaults();
+    }
+
+    public sealed class BellSet
+    {
+        public string Name { get; set; } = "시정표";
+        /// <summary>요일 번호. 1=월 … 5=금, 6=토, 0=일.</summary>
+        public List<int> Days { get; set; } = new() { 1, 2, 3, 4, 5 };
+        public List<BellPeriod> Periods { get; set; } = new();
+
+        /// <summary>선생님이 알려 준 학교 시정표(2026-12-20). 조회 8:40~8:50, 45분 수업·10분 쉬는 시간,
+        /// 점심 12:30~13:30. 수요일은 5교시, 목요일은 7교시, 월·화·금은 6교시까지.</summary>
+        public static List<BellSet> SchoolDefaults() => new()
+        {
+            Make("월·화·금 (6교시)", new() { 1, 2, 5 }, 6),
+            Make("수요일 (5교시)", new() { 3 }, 5),
+            Make("목요일 (7교시)", new() { 4 }, 7),
+        };
+
+        private static BellSet Make(string name, List<int> days, int lastPeriod)
+        {
+            var all = new List<BellPeriod>
+            {
+                new("조회", "08:40", "08:50"),
+                new("1교시", "09:00", "09:45"), new("2교시", "09:55", "10:40"), new("3교시", "10:50", "11:35"),
+                new("4교시", "11:45", "12:30"), new("점심", "12:30", "13:30"),
+                new("5교시", "13:30", "14:15"), new("6교시", "14:25", "15:10"), new("7교시", "15:20", "16:05"),
+            };
+            // 조회·1~4교시·점심 = 6개, 그 뒤로 5교시부터
+            return new BellSet { Name = name, Days = days, Periods = all.GetRange(0, 6 + (lastPeriod - 4)) };
+        }
+    }
+
+    public sealed class BellPeriod
+    {
+        public BellPeriod() { }
+        public BellPeriod(string name, string start, string end) { Name = name; Start = start; End = end; }
+        public string Name { get; set; } = "";
+        /// <summary>"09:00" 형식(24시간).</summary>
+        public string Start { get; set; } = "09:00";
+        public string End { get; set; } = "09:45";
+    }
+
+    /// <summary>저장한 창 배치 하나.</summary>
+    public sealed class WindowLayout
+    {
+        public string Name { get; set; } = "";
+        public DateTime SavedAt { get; set; }
+        public List<SavedWindow> Windows { get; set; } = new();
+    }
+
+    /// <summary>창 하나의 자리(실제 픽셀 좌표)와, 그 창이 있던 모니터.</summary>
+    public sealed class SavedWindow
+    {
+        public string Exe { get; set; } = "";
+        public string Class { get; set; } = "";
+        public string Title { get; set; } = "";
+        public string Monitor { get; set; } = "";
+        public int[] MonitorBounds { get; set; } = new int[4];
+        public int[] Rect { get; set; } = new int[4];
+        /// <summary>normal, max, min</summary>
+        public string State { get; set; } = "normal";
+    }
+
+    /// <summary>시스템 정보 칸(CPU·메모리·네트워크). 오른쪽 사용량 칸 위에 보인다.</summary>
+    public sealed class SystemInfoConfig
+    {
+        public bool Enabled { get; set; } = true;
+    }
+
+    /// <summary>오른쪽 사용량 칸. 각 칸을 false로 끌 수 있다.</summary>
+    public sealed class UsageConfig
+    {
+        /// <summary>Claude 구독 한도(Claude Code 상태줄로 받음, 공식 방식).</summary>
+        public bool Claude { get; set; } = true;
+        /// <summary>Codex 한도(Codex 로그인 정보로 가져옴, 비공식 방식).</summary>
+        public bool Codex { get; set; } = true;
+        /// <summary>Codex 사용량을 몇 분마다 가져올지. 최소 2분.</summary>
+        public int CodexRefreshMinutes { get; set; } = 5;
+    }
+
+    public sealed class DisplayConfig
+    {
+        /// <summary>"auto", 모니터 순번("2"), 또는 장치 이름("\\.\DISPLAY2").</summary>
+        public string Monitor { get; set; } = "auto";
+        public bool Topmost { get; set; } = true;
+    }
+
+    public sealed class ProfileConfig
+    {
+        public string Name { get; set; } = "학교";
+        public List<PageConfig> Pages { get; set; } = new();
+    }
+
+    public sealed class PageConfig
+    {
+        public string Id { get; set; } = "main";
+        public string Name { get; set; } = "메인";
+        public GridConfig Grid { get; set; } = new();
+        public List<ButtonConfig> Buttons { get; set; } = new();
+    }
+
+    public sealed class GridConfig
+    {
+        public int Cols { get; set; } = 6;
+        public int Rows { get; set; } = 3;
+    }
+
+    public sealed class ButtonConfig
+    {
+        /// <summary>[가로 칸, 세로 줄], 0부터 센다.</summary>
+        public int[] Pos { get; set; } = new[] { 0, 0 };
+        /// <summary>[가로 칸 수, 세로 줄 수]. 없으면 1x1.</summary>
+        public int[]? Span { get; set; }
+        public string Label { get; set; } = "";
+        /// <summary>아이콘 파일(png, jpg, ico, exe). 설정 폴더 기준 상대 경로도 된다.</summary>
+        public string? Icon { get; set; }
+        /// <summary>아이콘 파일이 없을 때 쓰는 Segoe MDL2 Assets 글자.</summary>
+        public string? Glyph { get; set; }
+        /// <summary>버튼 배경색 "#2A3B5C" 형식.</summary>
+        public string? Color { get; set; }
+        public ActionConfig Action { get; set; } = new();
+    }
+
+    public sealed class ActionConfig
+    {
+        /// <summary>launch, openUrl, openPath, hotkey, openPage, paste(글 붙여넣기), multi(여러 동작 한 번에),
+        /// window(지금 창 보내기), tile(바둑판 정렬), layoutSave(창 배치 저장), layoutRestore(창 배치 불러오기)</summary>
+        public string Type { get; set; } = "launch";
+        public string? Target { get; set; }
+        public string? Args { get; set; }
+        public string? Url { get; set; }
+        /// <summary>openUrl 전용. 비우면 기본 브라우저, "chrome"이면 크롬.</summary>
+        public string? Browser { get; set; }
+        public string? Path { get; set; }
+        public string? Page { get; set; }
+        /// <summary>hotkey 전용. "Ctrl+Shift+S" 형식.</summary>
+        public string? Keys { get; set; }
+        /// <summary>paste 전용. 누르면 쓰던 창에 이 글을 붙여 넣는다(줄바꿈 포함).</summary>
+        public string? Text { get; set; }
+        /// <summary>multi 전용. launch/openUrl/openPath 동작을 차례로 실행한다.</summary>
+        public List<ActionConfig>? Steps { get; set; }
+        /// <summary>window 전용. toMonitor, nextMonitor, left, right, maximize</summary>
+        public string? Window { get; set; }
+        /// <summary>window(toMonitor)·tile 전용. 엣지를 뺀 모니터 번호(1부터, 왼쪽부터). tile에서 0=지금 창의 모니터, -1=모든 모니터.</summary>
+        public int? Monitor { get; set; }
+        /// <summary>layoutSave·layoutRestore 전용. 배치 이름.</summary>
+        public string? Layout { get; set; }
+        /// <summary>layoutRestore 전용. 안 열린 프로그램을 열어서 배치할지.</summary>
+        public bool? LaunchMissing { get; set; }
+    }
+
+    internal static class ConfigStore
+    {
+        public static string Dir { get; } = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "skondeck");
+
+        public static string FilePath => System.IO.Path.Combine(Dir, "config.json");
+        public static string BackupDir => System.IO.Path.Combine(Dir, "backups");
+
+        private static readonly JsonSerializerOptions Options = new()
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            PropertyNameCaseInsensitive = true,
+            ReadCommentHandling = JsonCommentHandling.Skip,
+            AllowTrailingCommas = true,
+            WriteIndented = true,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        };
+
+        /// <summary>설정을 읽는다. 파일이 없으면 기본 설정을 만들어 저장한다. 읽기에 실패하면 error에 이유를 담는다.</summary>
+        public static DeckConfig? Load(out string? error)
+        {
+            error = null;
+            try
+            {
+                Directory.CreateDirectory(Dir);
+                if (!File.Exists(FilePath))
+                {
+                    File.WriteAllText(FilePath, DefaultJson, new System.Text.UTF8Encoding(false));
+                    Log.Write("기본 설정 파일을 만들었어요: " + FilePath);
+                }
+
+                string text = File.ReadAllText(FilePath);
+                var cfg = JsonSerializer.Deserialize<DeckConfig>(text, Options);
+                if (cfg == null || cfg.Profiles.Count == 0)
+                {
+                    error = "설정 파일에 profiles가 비어 있어요.";
+                    return null;
+                }
+                Backup(text);
+                return cfg;
+            }
+            catch (JsonException ex)
+            {
+                error = $"설정 파일 형식 오류 ({(ex.LineNumber ?? 0) + 1}번째 줄 근처)";
+                Log.Write(error + ": " + ex.Message);
+                return null;
+            }
+            catch (Exception ex)
+            {
+                error = "설정 파일을 읽지 못했어요: " + ex.Message;
+                Log.Write(error);
+                return null;
+            }
+        }
+
+        /// <summary>편집 화면용 복사본을 만든다.</summary>
+        public static DeckConfig Clone(DeckConfig cfg) =>
+            JsonSerializer.Deserialize<DeckConfig>(JsonSerializer.Serialize(cfg, Options), Options)!;
+
+        /// <summary>설정을 저장한다. 저장 전 지금 파일을 백업한다.</summary>
+        public static void Save(DeckConfig cfg)
+        {
+            Directory.CreateDirectory(Dir);
+            if (File.Exists(FilePath)) Backup(File.ReadAllText(FilePath));
+            string json = JsonSerializer.Serialize(cfg, Options);
+            string tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp, json, new System.Text.UTF8Encoding(false));
+            File.Move(tmp, FilePath, true);
+            Log.Write("편집 화면에서 설정을 저장했어요.");
+        }
+
+        /// <summary>제대로 읽힌 설정을 날짜별로 최근 10개까지 남긴다.</summary>
+        private static void Backup(string text)
+        {
+            try
+            {
+                Directory.CreateDirectory(BackupDir);
+                var files = new List<string>(Directory.GetFiles(BackupDir, "config-*.json"));
+                files.Sort(StringComparer.Ordinal);
+                if (files.Count > 0 && File.ReadAllText(files[^1]) == text) return;
+
+                File.WriteAllText(System.IO.Path.Combine(BackupDir, $"config-{DateTime.Now:yyyyMMdd-HHmmss-fff}.json"),
+                    text, new System.Text.UTF8Encoding(false));
+                files = new List<string>(Directory.GetFiles(BackupDir, "config-*.json"));
+                files.Sort(StringComparer.Ordinal);
+                for (int i = 0; i < files.Count - 10; i++) File.Delete(files[i]);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("백업 실패: " + ex.Message);
+            }
+        }
+
+        public static string ResolveRelative(string path)
+        {
+            path = Environment.ExpandEnvironmentVariables(path);
+            return System.IO.Path.IsPathRooted(path) ? path : System.IO.Path.Combine(Dir, path);
+        }
+
+        /// <summary>처음 실행할 때 만드는 설정. 1단계 시험 버튼 4개.</summary>
+        public const string DefaultJson = @"{
+  ""version"": 1,
+  ""activeProfile"": ""학교"",
+  ""display"": { ""monitor"": ""auto"", ""topmost"": true },
+  ""usage"": { ""claude"": true, ""codex"": true, ""codexRefreshMinutes"": 5 },
+  ""calendar"": { ""enabled"": true, ""position"": ""left"", ""extraHolidays"": [], ""icsUrls"": [], ""scheduleRefreshMinutes"": 15 },
+  ""profiles"": [
+    {
+      ""name"": ""학교"",
+      ""pages"": [
+        {
+          ""id"": ""main"",
+          ""name"": ""메인"",
+          ""grid"": { ""cols"": 6, ""rows"": 3 },
+          ""buttons"": [
+            { ""pos"": [0, 0], ""label"": ""크롬 새 창"",
+              ""action"": { ""type"": ""launch"", ""target"": ""chrome.exe"", ""args"": ""--new-window"" } },
+            { ""pos"": [1, 0], ""label"": ""링크 열기"", ""glyph"": ""\uE71B"",
+              ""action"": { ""type"": ""openUrl"", ""url"": ""https://www.google.com"" } },
+            { ""pos"": [2, 0], ""label"": ""한글"",
+              ""action"": { ""type"": ""launch"", ""target"": ""Hwp.exe"" } },
+            { ""pos"": [3, 0], ""label"": ""엑셀"",
+              ""action"": { ""type"": ""launch"", ""target"": ""excel.exe"" } }
+          ]
+        }
+      ]
+    }
+  ]
+}
+";
+    }
+
+    internal static class Log
+    {
+        private static readonly object Gate = new();
+        public static string FilePath => System.IO.Path.Combine(ConfigStore.Dir, "skondeck.log");
+
+        public static void Write(string message)
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    Directory.CreateDirectory(ConfigStore.Dir);
+                    var fi = new FileInfo(FilePath);
+                    if (fi.Exists && fi.Length > 1_000_000) fi.Delete();
+                    File.AppendAllText(FilePath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
+                }
+            }
+            catch
+            {
+                // 로그 실패는 무시
+            }
+        }
+    }
+}
