@@ -101,7 +101,7 @@ namespace SkonDeck
             ActionRunner.LateError = Toast;
             ActionRunner.Notify = Toast;
             ActionRunner.CurrentConfig = () => _config;
-            ActionRunner.PersistConfig = cfg => { ConfigStore.Save(cfg); ReloadConfig(false); };
+            ActionRunner.PersistConfig = SaveQuietly;
             _clockTimer.Tick += (_, _) => UpdateClock();
             _placeTimer.Tick += (_, _) => CheckPlacement();
             _placeTimer.Start();
@@ -337,7 +337,7 @@ namespace SkonDeck
             if (_appBarMsg != 0 && msg == _appBarMsg)
             {
                 // 다른 앱바(작업 표시줄 등)가 자리를 바꾸면 다시 맞춘다
-                if (wParam.ToInt64() == AppBar.ABN_POSCHANGED) RepositionLater(TimeSpan.FromMilliseconds(300));
+                if (wParam.ToInt64() == AppBar.ABN_POSCHANGED && DateTime.Now - _appBarSetAt > TimeSpan.FromSeconds(1)) { _appBarForce = true; RepositionLater(TimeSpan.FromMilliseconds(300)); }
                 handled = true;
                 return IntPtr.Zero;
             }
@@ -374,6 +374,7 @@ namespace SkonDeck
                 case Native.WM_DISPLAYCHANGE:
                 case 0x0218: // WM_POWERBROADCAST: 절전에서 깨어남
                     // 모니터가 하나씩 차례로 켜지므로 몇 번 나눠서 다시 맞춘다
+                    _appBarForce = true;
                     Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
                     {
                         RepositionLater(TimeSpan.FromSeconds(1));
@@ -582,7 +583,7 @@ namespace SkonDeck
             if (_config == null || d == null || !string.IsNullOrWhiteSpace(d.MonitorKey)) return;
             if (string.Equals(d.Monitor?.Trim(), "auto", StringComparison.OrdinalIgnoreCase)) return;
             d.MonitorKey = target.Key;
-            try { ConfigStore.Save(_config); Log.Write("덱 모니터 표시 저장: " + target.Key); } catch { }
+            try { SaveQuietly(_config); Log.Write("덱 모니터 표시 저장: " + target.Key); } catch { }
         }
 
         /// <summary>고른 모니터가 바뀌었거나(켜지는 순서·연결 변화) 덱 창이 밀려났으면 다시 제자리로.</summary>
@@ -621,12 +622,20 @@ namespace SkonDeck
         private bool _appBarOn;
 
         /// <summary>작업 표시줄처럼 화면 한쪽을 차지해서, 다른 창이 최대화할 때 이 자리를 피하게 한다.</summary>
+        private Native.RECT _appBarWant, _appBarGot;
+        private bool _appBarTop, _appBarForce;
+        private DateTime _appBarSetAt = DateTime.MinValue;
+        private static bool SameRect(Native.RECT a, Native.RECT b) => a.Left == b.Left && a.Top == b.Top && a.Right == b.Right && a.Bottom == b.Bottom;
+
         private Native.RECT ReserveAppBar(Native.RECT want, bool top)
         {
             try
             {
                 if (_appBarMsg == 0) _appBarMsg = AppBar.RegisterWindowMessage("skondeck-appbar");
                 var abd = new AppBar.APPBARDATA { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<AppBar.APPBARDATA>(), hWnd = _hwnd, uCallbackMessage = _appBarMsg };
+                // 같은 자리를 다시 잡으면 윈도우가 작업 영역을 새로 계산해 최대화한 창들이 움찔하므로, 바뀔 때만 잡는다
+                if (_appBarOn && !_appBarForce && _appBarTop == top && SameRect(_appBarWant, want)) return _appBarGot;
+                _appBarForce = false;
                 if (!_appBarOn)
                 {
                     AppBar.SHAppBarMessage(AppBar.ABM_NEW, ref abd);
@@ -639,6 +648,8 @@ namespace SkonDeck
                 // 작업 표시줄 같은 다른 앱바를 피한 자리에서 높이를 다시 맞춘다
                 if (top) abd.rc.Bottom = abd.rc.Top + h; else abd.rc.Top = abd.rc.Bottom - h;
                 AppBar.SHAppBarMessage(AppBar.ABM_SETPOS, ref abd);
+                _appBarWant = want; _appBarTop = top; _appBarGot = abd.rc; _appBarSetAt = DateTime.Now;
+                Log.Write($"화면 자리 비우기: ({abd.rc.Left},{abd.rc.Top} {abd.rc.Width}x{abd.rc.Height})");
                 return abd.rc;
             }
             catch (Exception ex)
@@ -658,6 +669,7 @@ namespace SkonDeck
             }
             catch { }
             _appBarOn = false;
+            _appBarForce = false;
         }
 
         private void RepositionLater(TimeSpan delay)
@@ -668,6 +680,18 @@ namespace SkonDeck
         }
 
         // ───────────── 설정 ─────────────
+
+        private DateTime _quietUntil = DateTime.MinValue;
+
+        /// <summary>skondeck이 스스로 설정을 고칠 때(창 배치 저장, 모니터 기억). 파일만 저장하고 화면은 다시 만들지 않는다.
+        /// 다시 만들면 "설정을 다시 불러왔어요" 알림이 저장 알림을 덮고, 화면 자리 다시 잡기 때문에 다른 창들이 움찔한다.</summary>
+        private void SaveQuietly(DeckConfig cfg)
+        {
+            _quietUntil = DateTime.Now.AddSeconds(3);
+            ConfigStore.Save(cfg);
+            _config = cfg;
+            _profile = cfg.Profiles.Find(p => p.Name == cfg.ActiveProfile) ?? cfg.Profiles[0];
+        }
 
         public void ReloadConfig(bool showToast)
         {
@@ -706,10 +730,10 @@ namespace SkonDeck
                     NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size,
                     EnableRaisingEvents = true,
                 };
-                FileSystemEventHandler onChange = (_, _) => Dispatcher.BeginInvoke(new Action(() => { _reloadTimer.Stop(); _reloadTimer.Start(); }));
+                FileSystemEventHandler onChange = (_, _) => Dispatcher.BeginInvoke(new Action(() => { if (DateTime.Now < _quietUntil) return; _reloadTimer.Stop(); _reloadTimer.Start(); }));
                 _watcher.Changed += onChange;
                 _watcher.Created += onChange;
-                _watcher.Renamed += (_, _) => Dispatcher.BeginInvoke(new Action(() => { _reloadTimer.Stop(); _reloadTimer.Start(); }));
+                _watcher.Renamed += (_, _) => Dispatcher.BeginInvoke(new Action(() => { if (DateTime.Now < _quietUntil) return; _reloadTimer.Stop(); _reloadTimer.Start(); }));
             }
             catch (Exception ex)
             {

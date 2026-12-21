@@ -80,6 +80,8 @@ namespace SkonDeck
         private readonly StackPanel _props = new() { Margin = new Thickness(20) };
         private readonly TextBlock _status = new() { Foreground = B("#FFC970"), FontSize = 16, Margin = new Thickness(16, 8, 16, 12), TextWrapping = TextWrapping.Wrap };
 
+        private readonly HashSet<string> _deletedLayouts = new();
+
         // 끌어 옮기기
         private Border? _dragSource;
         private Point _dragStart;
@@ -332,7 +334,7 @@ namespace SkonDeck
                 {
                     var l = lay;
                     var row = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-                    var del = Btn("지우기", Danger, (_, _) => { _cfg.WindowLayouts.Remove(l); Dirty(); BuildProps(); });
+                    var del = Btn("지우기", Danger, (_, _) => { _cfg.WindowLayouts.Remove(l); _deletedLayouts.Add(l.Name); Dirty(); BuildProps(); });
                     DockPanel.SetDock(del, Dock.Right);
                     row.Children.Add(del);
                     row.Children.Add(new TextBlock { Text = $"{l.Name} · 창 {l.Windows.Count}개 · {l.SavedAt:M/d HH:mm}", FontSize = 16, Foreground = Text, VerticalAlignment = VerticalAlignment.Center });
@@ -506,6 +508,7 @@ namespace SkonDeck
                         var lay = WindowTools.Capture(_cfg, ln);
                         _cfg.WindowLayouts.RemoveAll(x => x.Name == ln);
                         _cfg.WindowLayouts.Add(lay);
+                        _deletedLayouts.Remove(ln);
                         Dirty(); BuildProps();
                         _status.Text = $"'{ln}' 배치에 창 {lay.Windows.Count}개의 자리를 담았어요. 저장을 눌러야 남아요(편집 창은 빼고 저장해요).";
                         return;
@@ -839,6 +842,16 @@ namespace SkonDeck
         {
             try
             {
+                // 편집 화면을 연 동안 버튼판에서 새로 저장한 창 배치는 지우지 않고 함께 남긴다
+                var disk = ConfigStore.Load(out _);
+                if (disk != null)
+                    foreach (var lay in disk.WindowLayouts)
+                    {
+                        if (_deletedLayouts.Contains(lay.Name)) continue;
+                        var mine = _cfg.WindowLayouts.Find(x => x.Name == lay.Name);
+                        if (mine == null) _cfg.WindowLayouts.Add(lay);
+                        else if (lay.SavedAt > mine.SavedAt) _cfg.WindowLayouts[_cfg.WindowLayouts.IndexOf(mine)] = lay;
+                    }
                 _save(ConfigStore.Clone(_cfg));
                 _dirty = false;
                 Title = "skondeck 편집";
