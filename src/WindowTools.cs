@@ -120,17 +120,48 @@ namespace SkonDeck
             return best;
         }
 
-        /// <summary>지금 쓰고 있는 창. skondeck은 포커스를 가져가지 않으므로 엣지를 눌러도 쓰던 창이 그대로다.</summary>
+        // 마지막으로 쓴 다른 프로그램 창. 편집 화면 같은 skondeck 창이 앞에 있거나, 마우스로 눌러 덱이 앞으로 와도
+        // 사용자가 쓰던 창을 옮길 수 있게 윈도우의 "앞 창 바뀜" 알림으로 기억해 둔다.
+        private static IntPtr _lastOther;
+        private static WinEventProc? _hookProc;
+        private static IntPtr _hook;
+
+        public static void StartTracking()
+        {
+            if (_hook != IntPtr.Zero) return;
+            _hookProc = (_, _, hwnd, idObject, _, _, _) =>
+            {
+                if (idObject != 0 || hwnd == IntPtr.Zero) return;
+                try
+                {
+                    var root = GetAncestor(hwnd, GA_ROOTOWNER);
+                    if (root != IntPtr.Zero) hwnd = root;
+                    if (Describe(hwnd, (uint)Environment.ProcessId) != null) _lastOther = hwnd;
+                }
+                catch { }
+            };
+            _hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _hookProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            var now = GetForegroundWindow();
+            if (now != IntPtr.Zero && Describe(now, (uint)Environment.ProcessId) != null) _lastOther = now;
+            Log.Write(_hook == IntPtr.Zero ? "앞 창 추적 시작 실패" : "앞 창 추적 시작");
+        }
+
+        /// <summary>지금 쓰고 있는 창. skondeck은 포커스를 가져가지 않으므로 엣지를 눌러도 쓰던 창이 그대로다.
+        /// 앞 창이 skondeck 자신(편집 화면 등)이면 마지막으로 쓴 다른 창을 쓴다.</summary>
         private static Win? Foreground(DeckConfig? cfg)
         {
+            uint me = (uint)Environment.ProcessId;
             var h = GetForegroundWindow();
-            if (h == IntPtr.Zero) return null;
-            var root = GetAncestor(h, GA_ROOTOWNER);
-            if (root != IntPtr.Zero) h = root;
-            var w = Describe(h, (uint)Environment.ProcessId);
-            if (w == null) return null;
+            if (h != IntPtr.Zero)
+            {
+                var root = GetAncestor(h, GA_ROOTOWNER);
+                if (root != IntPtr.Zero) h = root;
+            }
+            var w = h == IntPtr.Zero ? null : Describe(h, me);
+            if (w == null && _lastOther != IntPtr.Zero && IsWindow(_lastOther)) w = Describe(_lastOther, me);
+            if (w == null) { Log.Write($"창 정리: 앞 창을 못 찾음 (앞 창 {ClassOf(h)})"); return null; }
             var deck = DeckArea(cfg);
-            if (deck != null && !w.Min && InRect(w.Rect, deck.Value)) return null;
+            if (deck != null && !w.Min && InRect(w.Rect, deck.Value)) { Log.Write("창 정리: 앞 창이 덱 자리에 있어 건너뜀"); return null; }
             return w;
         }
 
@@ -141,6 +172,7 @@ namespace SkonDeck
             var w = Foreground(cfg);
             if (w == null) return "옮길 창이 없어요. 옮길 창을 한 번 누른 뒤 버튼을 눌러 주세요.";
             var mons = UserMonitors(cfg);
+            Log.Write($"창 보내기({op}, {monitor}): {w.Class} / 모니터 " + string.Join(" / ", mons.Select((m, i) => $"{i + 1}번 {m.Device} 작업영역({m.Work.Left},{m.Work.Top} {m.Work.Width}x{m.Work.Height})")));
             if (mons.Count == 0) return "창을 놓을 모니터가 없어요.";
             var cur = MonitorOf(w.Rect, mons) ?? mons[0];
 
@@ -158,14 +190,15 @@ namespace SkonDeck
                         if (n < 1 || n > mons.Count) return $"{n}번 모니터가 지금 연결되어 있지 않아요(지금 {mons.Count}개).";
                         target = mons[n - 1];
                     }
-                    if (target.Device == cur.Device && !w.Min) return null;
+                    int tn = mons.IndexOf(target) + 1;
+                    if (target.Device == cur.Device && !w.Min) return $"'{Short(w.Title)}' 창은 이미 {tn}번 모니터에 있어요.";
                     bool wasMax = w.Max;
                     Restore(w.Handle);
                     GetWindowRect(w.Handle, out var r);
                     var dest = Scale(r, cur.Work, target.Work);
                     if (!Place(w.Handle, dest)) return Denied(w);
                     if (wasMax) ShowWindow(w.Handle, SW_MAXIMIZE);
-                    return null;
+                    return Done($"'{Short(w.Title)}' 창을 {tn}번 모니터로 옮겼어요.");
                 }
                 case "left":
                 case "right":
@@ -176,7 +209,7 @@ namespace SkonDeck
                     var dest = op.Equals("left", StringComparison.OrdinalIgnoreCase)
                         ? R(wk.Left, wk.Top, wk.Left + half, wk.Bottom)
                         : R(wk.Left + half, wk.Top, wk.Right, wk.Bottom);
-                    return PlaceSnug(w.Handle, dest) ? null : Denied(w);
+                    return PlaceSnug(w.Handle, dest) ? Done($"'{Short(w.Title)}' 창을 {(op.Equals("left", StringComparison.OrdinalIgnoreCase) ? "왼쪽" : "오른쪽")} 절반에 놓았어요.") : Denied(w);
                 }
                 case "maximize":
                     if (w.Max) { ShowWindow(w.Handle, SW_RESTORE); return null; } // 다시 누르면 원래 크기로
@@ -209,6 +242,7 @@ namespace SkonDeck
             }
 
             var wins = List(cfg).Where(w => !w.Min).ToList();
+            Log.Write($"바둑판 정렬({monitor}): 대상 모니터 {string.Join(",", targets.Select(t => t.Device))}, 열린 창 {wins.Count}개");
             int moved = 0, denied = 0;
             foreach (var m in targets)
             {
@@ -303,6 +337,7 @@ namespace SkonDeck
             var mons = Monitors.All();
             var edge = cfg?.Display.IsHalf == true ? null : Monitors.Pick(mons, cfg?.Display);
             var open = List(cfg);
+            Log.Write($"배치 불러오기 '{layout.Name}': 저장 {layout.Windows.Count}개, 지금 열린 창 {open.Count}개");
             var used = new HashSet<IntPtr>();
             int placed = 0, skippedMonitor = 0, missing = 0, denied = 0, launched = 0;
             var toLaunch = new List<SavedWindow>();
@@ -405,11 +440,29 @@ namespace SkonDeck
         private static bool Place(IntPtr h, Native.RECT r)
         {
             const uint flags = Native.SWP_NOZORDER | Native.SWP_NOACTIVATE;
-            if (!Native.SetWindowPos(h, IntPtr.Zero, r.Left, r.Top, r.Width, r.Height, flags)) return false;
+            GetWindowRect(h, out var before);
+            if (!Native.SetWindowPos(h, IntPtr.Zero, r.Left, r.Top, r.Width, r.Height, flags))
+            {
+                Log.Write($"창 옮기기 실패: {ClassOf(h)} 오류 {Marshal.GetLastWin32Error()}");
+                return false;
+            }
             GetWindowRect(h, out var now);
             if (now.Left != r.Left || now.Top != r.Top || now.Width != r.Width || now.Height != r.Height)
+            {
                 Native.SetWindowPos(h, IntPtr.Zero, r.Left, r.Top, r.Width, r.Height, flags);
-            return true;
+                GetWindowRect(h, out now);
+            }
+            Log.Write($"창 옮기기: {ClassOf(h)} ({before.Left},{before.Top} {before.Width}x{before.Height}) → 목표 ({r.Left},{r.Top} {r.Width}x{r.Height}) → 결과 ({now.Left},{now.Top} {now.Width}x{now.Height})");
+            // 오류 없이 끝났는데 창이 전혀 안 움직였으면(권한이 높은 창 등) 실패로 본다
+            bool wanted = before.Left != r.Left || before.Top != r.Top || before.Width != r.Width || before.Height != r.Height;
+            bool same = now.Left == before.Left && now.Top == before.Top && now.Width == before.Width && now.Height == before.Height;
+            return !(wanted && same);
+        }
+
+        private static string? Done(string msg)
+        {
+            ActionRunner.Notify?.Invoke(msg);
+            return null;
         }
 
         /// <summary>보이는 테두리가 rect에 꼭 맞게 놓는다(윈도우 10·11 창은 바깥에 안 보이는 테두리가 있다).</summary>
@@ -512,6 +565,11 @@ namespace SkonDeck
         }
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        private delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+        private const uint EVENT_SYSTEM_FOREGROUND = 3;
+        private const uint WINEVENT_OUTOFCONTEXT = 0, WINEVENT_SKIPOWNPROCESS = 2;
+        [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc, uint pid, uint tid, uint flags);
+        [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);
 
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
         [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);

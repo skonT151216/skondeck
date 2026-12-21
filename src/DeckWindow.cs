@@ -523,9 +523,11 @@ namespace SkonDeck
 
             // Alt+Tab 목록에 나오지 않게
             long ex = Native.GetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE).ToInt64();
-            ex = (ex | Native.WS_EX_TOOLWINDOW) & ~Native.WS_EX_APPWINDOW;
+            // WS_EX_NOACTIVATE(0x08000000): 마우스로 눌러도 덱이 앞 창이 되지 않아, 쓰던 창이 그대로 '지금 창'으로 남는다
+            ex = (ex | Native.WS_EX_TOOLWINDOW | 0x08000000L) & ~Native.WS_EX_APPWINDOW;
             Native.SetWindowLongPtr(_hwnd, Native.GWL_EXSTYLE, new IntPtr(ex));
 
+            WindowTools.StartTracking();
             Reposition();
             // 모니터 배율이 바뀌는 이동이면 WPF가 한 번 더 크기를 조정하므로 다시 맞춘다
             RepositionLater(TimeSpan.FromMilliseconds(400));
