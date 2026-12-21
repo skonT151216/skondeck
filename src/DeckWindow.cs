@@ -97,7 +97,7 @@ namespace SkonDeck
             FontFamily = UiFont;
             Content = BuildLayout();
 
-            _toastTimer.Tick += (_, _) => { _toast.Text = ""; _toastTimer.Stop(); };
+            _toastTimer.Tick += (_, _) => { _toast.Text = ""; _toastHost.Visibility = Visibility.Collapsed; _toastTimer.Stop(); };
             ActionRunner.LateError = Toast;
             ActionRunner.Notify = Toast;
             ActionRunner.CurrentConfig = () => _config;
@@ -134,71 +134,219 @@ namespace SkonDeck
 
         // ───────────── 화면 구성 ─────────────
 
+        // 위젯이 들어가는 판: 가장 바깥(_shell)에 판(Viewbox 안 _root), 잠금 풀 때 보이는 손잡이 줄, 알림을 겹쳐 놓는다
+        private readonly Grid _shell = new();
+        private readonly Border _gripBar = new();
+        private readonly Border _toastHost = new();
+        private DockPanel _center = null!;
+        private DockPanel _title = null!;
+        private bool _canvas;
+        private const double CanvasHeight = 900;
+        private readonly Dictionary<string, Border> _widgetPanels = new();
+        private readonly List<FrameworkElement> _cornerMarks = new();
+        private readonly List<(StackPanel Stack, double Width)> _scaledStacks = new();
+        private List<WidgetPlace> _places = new();
+
+        private sealed record WidgetTag(string Id);
+
         private UIElement BuildLayout()
         {
-            // 화면은 2560x720 기준으로 그리고, 실제 창 크기에 맞춰 통째로 늘리거나 줄인다.
+            // 화면은 높이 720 기준으로 그리고, 실제 창 크기에 맞춰 통째로 늘리거나 줄인다.
             // (Windows 배율이 125%·150%·200%여도, 창이 작아도 버튼 안 아이콘·이름이 잘리지 않게)
             _root.Margin = new Thickness(12);
             _root.Width = DesignWidth - 24;
             _root.Height = DesignHeight - 24;
-            // 화면 비율이 2560x720과 달라도(예: 2880x900) 위아래·좌우 빈틈 없이 꽉 차게, 높이 720 기준으로 너비를 맞춘다
-            SizeChanged += (_, _) =>
-            {
-                if (ActualWidth < 10 || ActualHeight < 10) return;
-                double w = DesignHeight * ActualWidth / ActualHeight;
-                _root.Width = Math.Clamp(w, 1400, 4000) - 24;
-            };
-            _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(560, GridUnitType.Star) });
-            _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1400, GridUnitType.Star) });
-            _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(600, GridUnitType.Star) });
+            SizeChanged += (_, _) => FitRoot();
 
-            // 왼쪽: 시계(+ 달력). 내용이 넘치면 Viewbox가 알맞게 줄인다
             _clock.FontSize = 76; _clock.FontWeight = FontWeights.Bold; _clock.Foreground = TextMain; _clock.HorizontalAlignment = HorizontalAlignment.Center;
             _date.FontSize = 26; _date.Foreground = TextQuiet; _date.Margin = new Thickness(0, 4, 0, 0); _date.HorizontalAlignment = HorizontalAlignment.Center;
-            _leftCal.Margin = new Thickness(0, 24, 0, 0);
-            foreach (var el in new UIElement[] { _clock, _date, _bell.Root, _leftCal }) _leftStack.Children.Add(el);
-            // 글씨 크기 설정에 따라 내용 폭을 줄이면 Viewbox가 그만큼 크게 보여 준다(칸 높이를 넘으면 맞춰 줄임)
-            var left = Panel(new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both, Margin = new Thickness(16), Child = _leftStack });
-            Grid.SetColumn(left, 0);
-            _root.Children.Add(left);
 
-            // 가운데: 페이지 탭 + 버튼판
-            var center = new DockPanel { Margin = new Thickness(12, 0, 12, 0) };
+            _center = new DockPanel { Margin = new Thickness(12, 0, 12, 0) };
             DockPanel.SetDock(_tabBar, Dock.Top);
-            center.Children.Add(_tabBar);
-            center.Children.Add(_buttonGrid);
-            Grid.SetColumn(center, 1);
-            _root.Children.Add(center);
+            _center.Children.Add(_tabBar);
+            _center.Children.Add(_buttonGrid);
 
-            // 오른쪽: 사용량(Codex, Claude)과 상태·알림
             var titleText = new TextBlock { Text = "skondeck", FontSize = 24, FontWeight = FontWeights.Bold, Foreground = TextMain, VerticalAlignment = VerticalAlignment.Center };
-            var editButton = new Border
+            var editButton = Chip("\uE713", "편집", "edit");
+            DockPanel.SetDock(editButton, Dock.Right);
+            _title = new DockPanel { Children = { editButton, titleText } };
+            _status.FontSize = 15; _status.Foreground = TextQuiet; _status.TextWrapping = TextWrapping.Wrap; _status.Margin = new Thickness(0, 4, 0, 0);
+
+            // 알림: 판 위 오른쪽 아래에 잠깐 겹쳐 보인다
+            _toast.FontSize = 16; _toast.Foreground = Hex("#FFC970"); _toast.TextWrapping = TextWrapping.Wrap;
+            _toastHost.Child = _toast;
+            _toastHost.Background = new SolidColorBrush(Color.FromArgb(0xE6, 0x14, 0x16, 0x1B));
+            _toastHost.BorderBrush = Hex("#3A3F4B"); _toastHost.BorderThickness = new Thickness(1);
+            _toastHost.CornerRadius = new CornerRadius(10); _toastHost.Padding = new Thickness(14, 8, 14, 8);
+            _toastHost.Margin = new Thickness(16); _toastHost.MaxWidth = 520;
+            _toastHost.HorizontalAlignment = HorizontalAlignment.Right; _toastHost.VerticalAlignment = VerticalAlignment.Bottom;
+            _toastHost.IsHitTestVisible = false; _toastHost.Visibility = Visibility.Collapsed;
+
+            // 잠금을 풀었을 때만 보이는 손잡이 줄: 끌면 덱 전체가 움직인다
+            var lockChip = Chip("\uE72E", "잠그기", "lock");
+            DockPanel.SetDock(lockChip, Dock.Right);
+            var gripText = new TextBlock
             {
-                Background = ButtonBg, CornerRadius = new CornerRadius(12), Padding = new Thickness(16, 6, 16, 6), Tag = "edit", Cursor = Cursors.Hand,
+                Text = "여기를 끌면 덱이 옮겨져요 · 칸 안 빈 곳을 끌면 칸이, 칸 오른쪽 아래 모서리를 끌면 칸 크기가 바뀌어요 · 테두리를 끌면 덱 크기",
+                FontSize = 13, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            _gripBar.Child = new DockPanel { Children = { lockChip, gripText } };
+            _gripBar.Background = new SolidColorBrush(Color.FromArgb(0xE6, 0x2B, 0x5C, 0x9E));
+            _gripBar.Padding = new Thickness(12, 4, 6, 4);
+            _gripBar.VerticalAlignment = VerticalAlignment.Top;
+            _gripBar.Visibility = Visibility.Collapsed;
+            if (lockChip.Child is StackPanel lp) foreach (var c in lp.Children) if (c is TextBlock t) t.FontSize = 14;
+            lockChip.Padding = new Thickness(12, 3, 12, 3);
+
+            _shell.Children.Add(new Viewbox { Stretch = Stretch.Uniform, Child = new Border { Background = Bg, Child = _root } });
+            _shell.Children.Add(_toastHost);
+            _shell.Children.Add(_gripBar);
+            Arrange(null);
+            return _shell;
+        }
+
+        private Border Chip(string glyph, string text, string tag)
+        {
+            var b = new Border
+            {
+                Background = ButtonBg, CornerRadius = new CornerRadius(12), Padding = new Thickness(16, 6, 16, 6), Tag = tag, Cursor = Cursors.Hand,
                 Child = new StackPanel
                 {
                     Orientation = Orientation.Horizontal,
                     Children =
                     {
-                        new TextBlock { Text = "\uE713", FontFamily = GlyphFont, FontSize = 18, Foreground = TextMain, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) },
-                        new TextBlock { Text = "편집", FontSize = 18, Foreground = TextMain, VerticalAlignment = VerticalAlignment.Center },
+                        new TextBlock { Text = glyph, FontFamily = GlyphFont, FontSize = 18, Foreground = TextMain, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) },
+                        new TextBlock { Text = text, FontSize = 18, Foreground = TextMain, VerticalAlignment = VerticalAlignment.Center },
                     },
                 },
             };
-            editButton.Resources["normalBg"] = ButtonBg;
-            HookMouse(editButton);
-            DockPanel.SetDock(editButton, Dock.Right);
-            var title = new DockPanel { Children = { editButton, titleText } };
-            _status.FontSize = 15; _status.Foreground = TextQuiet; _status.TextWrapping = TextWrapping.Wrap; _status.Margin = new Thickness(0, 4, 0, 0);
-            _toast.FontSize = 18; _toast.Foreground = Hex("#FFC970"); _toast.TextWrapping = TextWrapping.Wrap; _toast.Margin = new Thickness(0, 12, 0, 0);
-            _rightCal.Margin = new Thickness(0, 16, 0, 0);
-            foreach (var el in new UIElement[] { title, _status, _rightCal, _sysCard.Root, _codexCard.Root, _claudeCard.Root, _toast }) _rightStack.Children.Add(el);
-            var right = Panel(new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both, Margin = new Thickness(24, 20, 24, 20), Child = _rightStack });
-            Grid.SetColumn(right, 2);
-            _root.Children.Add(right);
-
-            return new Viewbox { Stretch = Stretch.Uniform, Child = new Border { Background = Bg, Child = _root } };
+            b.Resources["normalBg"] = ButtonBg;
+            HookMouse(b);
+            return b;
         }
+
+        /// <summary>판 크기를 창 비율에 맞춘다. 기본 배치는 높이 720, 위젯 배치는 높이 900 기준.</summary>
+        private void FitRoot()
+        {
+            if (ActualWidth < 10 || ActualHeight < 10) return;
+            double aspect = ActualWidth / ActualHeight;
+            if (_canvas)
+            {
+                _root.Height = CanvasHeight - 24;
+                _root.Width = Math.Max(300, CanvasHeight * aspect) - 24;
+            }
+            else
+            {
+                _root.Height = DesignHeight - 24;
+                _root.Width = Math.Clamp(DesignHeight * aspect, 1400, 4000) - 24;
+            }
+        }
+
+        private static void Detach(UIElement el)
+        {
+            // Viewbox 안의 자식은 화면상 부모가 내부 그릇이라, 논리상 부모(Viewbox)를 먼저 본다
+            switch ((DependencyObject?)LogicalTreeHelper.GetParent(el) ?? VisualTreeHelper.GetParent(el))
+            {
+                case System.Windows.Controls.Panel p: p.Children.Remove(el); break;
+                case Decorator dc when dc.Child == el: dc.Child = null; break;
+                case ContentControl cc when cc.Content == el: cc.Content = null; break;
+            }
+        }
+
+        private StackPanel Stack(double width, params UIElement[] items)
+        {
+            var sp = new StackPanel { Width = width / _textScale };
+            foreach (var el in items) { Detach(el); sp.Children.Add(el); }
+            _scaledStacks.Add((sp, width));
+            return sp;
+        }
+
+        /// <summary>설정에 따라 판을 다시 짠다: 위젯 자리가 없으면 기본 가로 배치, 있으면 24칸 판.</summary>
+        private void Arrange(DeckConfig? cfg)
+        {
+            _root.Children.Clear();
+            _root.RowDefinitions.Clear();
+            _root.ColumnDefinitions.Clear();
+            _widgetPanels.Clear();
+            _cornerMarks.Clear();
+            _scaledStacks.Clear();
+            _leftStack.Children.Clear();
+            _rightStack.Children.Clear();
+            foreach (var el in new UIElement[] { _leftStack, _rightStack, _clock, _date, _bell.Root, _leftCal, _rightCal, _center, _title, _status, _sysCard.Root, _codexCard.Root, _claudeCard.Root })
+                Detach(el);
+
+            _canvas = cfg?.Widgets is { Count: > 0 };
+            if (!_canvas)
+            {
+                _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(560, GridUnitType.Star) });
+                _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1400, GridUnitType.Star) });
+                _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(600, GridUnitType.Star) });
+                _leftCal.Margin = new Thickness(0, 24, 0, 0);
+                foreach (var el in new UIElement[] { _clock, _date, _bell.Root, _leftCal }) _leftStack.Children.Add(el);
+                var left = Panel(new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both, Margin = new Thickness(16), Child = _leftStack });
+                left.Tag = new WidgetTag("clock");
+                Grid.SetColumn(left, 0);
+                _root.Children.Add(left);
+
+                var center = new Border { Background = Brushes.Transparent, Child = _center, Tag = new WidgetTag("buttons") };
+                Grid.SetColumn(center, 1);
+                _root.Children.Add(center);
+
+                _rightCal.Margin = new Thickness(0, 16, 0, 0);
+                foreach (var el in new UIElement[] { _title, _status, _rightCal, _sysCard.Root, _codexCard.Root, _claudeCard.Root }) _rightStack.Children.Add(el);
+                var right = Panel(new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both, Margin = new Thickness(24, 20, 24, 20), Child = _rightStack });
+                right.Tag = new WidgetTag("system");
+                Grid.SetColumn(right, 2);
+                _root.Children.Add(right);
+                FitRoot();
+                return;
+            }
+
+            for (int i = 0; i < WidgetPlace.Grid; i++)
+            {
+                _root.RowDefinitions.Add(new RowDefinition());
+                _root.ColumnDefinitions.Add(new ColumnDefinition());
+            }
+            _places = WidgetPlace.Normalize(cfg!.Widgets!);
+            _leftCal.Margin = new Thickness(0);
+            foreach (var place in _places)
+            {
+                UIElement? content = place.Id switch
+                {
+                    "clock" => Fit(Stack(480, _clock, _date, _bell.Root), 16),
+                    "calendar" => cfg.Calendar.Enabled ? Fit(Stack(480, _leftCal), 16) : null,
+                    "buttons" => _center,
+                    "system" => Fit(Stack(520, _title, _status, _sysCard.Root), 20),
+                    "codex" => cfg.Usage.Codex ? Fit(Stack(520, _codexCard.Root), 16) : null,
+                    "claude" => cfg.Usage.Claude || cfg.Usage.ClaudeOAuth ? Fit(Stack(520, _claudeCard.Root), 16) : null,
+                    _ => null,
+                };
+                if (content == null) continue;
+                var corner = new TextBlock
+                {
+                    Text = "\uE740", FontFamily = GlyphFont, FontSize = 22, Foreground = Hex("#4A9EFF"),
+                    HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+                    Margin = new Thickness(0, 0, 8, 6), IsHitTestVisible = false, Visibility = Visibility.Collapsed,
+                };
+                _cornerMarks.Add(corner);
+                var inner = new Grid();
+                inner.Children.Add(content);
+                inner.Children.Add(corner);
+                var panel = place.Id == "buttons"
+                    ? new Border { Background = Brushes.Transparent, CornerRadius = new CornerRadius(20), Child = inner }
+                    : Panel(inner);
+                panel.Tag = new WidgetTag(place.Id);
+                panel.Margin = new Thickness(6);
+                Grid.SetColumn(panel, place.X); Grid.SetColumnSpan(panel, place.W);
+                Grid.SetRow(panel, place.Y); Grid.SetRowSpan(panel, place.H);
+                _widgetPanels[place.Id] = panel;
+                _root.Children.Add(panel);
+            }
+            FitRoot();
+        }
+
+        private static Viewbox Fit(UIElement child, double margin) =>
+            new() { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both, Margin = new Thickness(margin), Child = child };
 
         private static Border Panel(UIElement child) => new()
         {
@@ -442,9 +590,9 @@ namespace SkonDeck
         /// <summary>화면 좌표(실제 픽셀)에 있는 버튼이나 탭을 찾는다.</summary>
         private Border? HitTarget(int screenX, int screenY)
         {
-            if (PresentationSource.FromVisual(_root) == null) return null;
-            Point p = _root.PointFromScreen(new Point(screenX, screenY));
-            var hit = _root.InputHitTest(p) as DependencyObject;
+            if (PresentationSource.FromVisual(_shell) == null) return null;
+            Point p = _shell.PointFromScreen(new Point(screenX, screenY));
+            var hit = _shell.InputHitTest(p) as DependencyObject;
             while (hit != null)
             {
                 if (hit is Border b && (b.Tag is ButtonConfig || b.Tag is string)) return b;
@@ -491,6 +639,7 @@ namespace SkonDeck
                 RefreshClaude();
                 return;
             }
+            if (el.Tag is string lk && lk == "lock") { SetLocked(true); return; }
             if (el.Tag is string e && e == "edit")
             {
                 OpenEditor(true);
@@ -638,6 +787,8 @@ namespace SkonDeck
             _textScale = Math.Clamp(percent, 80, 160) / 100.0;
             _leftStack.Width = 480 / _textScale;
             _rightStack.Width = 520 / _textScale;
+            foreach (var (st, w) in _scaledStacks) st.Width = w / _textScale;
+            if (_canvas || _root.ColumnDefinitions.Count != 3) return;
             double side = Math.Min(_textScale, 1.35);
             _root.ColumnDefinitions[0].Width = new GridLength(560 * side, GridUnitType.Star);
             _root.ColumnDefinitions[2].Width = new GridLength(600 * side, GridUnitType.Star);
@@ -707,18 +858,44 @@ namespace SkonDeck
         }
 
         // ───────────── 마우스로 옮기기·크기 바꾸기 ─────────────
-        // 잠금을 풀면 테두리(가장자리 12픽셀)를 끌어 크기를, 버튼이 없는 빈 곳을 끌어 위치를 바꾼다.
-        // 놓으면 그 자리를 "마우스로 정한 자리"로 저장한다. 잠그면 다시 움직이지 않는다.
+        // 잠금을 풀면: 덱 테두리(가장자리 12픽셀)를 끌어 덱 크기를, 위쪽 파란 손잡이 줄을 끌어 덱 위치를 바꾼다.
+        // 덱 안의 칸(위젯)은 빈 곳을 끌어 옮기고, 오른쪽 아래 모서리를 끌어 크기를 바꾼다(24칸 판에 맞춰 붙는다).
+        // 놓으면 저장한다. 잠그면 다시 움직이지 않는다.
 
         [Flags]
-        private enum DragKind { None = 0, Left = 1, Right = 2, Top = 4, Bottom = 8, Move = 16 }
+        private enum DragKind { None = 0, Left = 1, Right = 2, Top = 4, Bottom = 8, Move = 16, Widget = 32, WidgetSize = 64 }
 
         private DragKind _drag = DragKind.None;
         private Native.POINT _dragFrom;
         private Native.RECT _dragRect;
-        private const int Edge = 12, MinW = 500, MinH = 160;
+        private const int Edge = 12, MinW = 400, MinH = 160;
+        // 위젯 끌기
+        private WidgetPlace? _wPlace;
+        private Border? _wPanel;
+        private Point _wFrom;
+        private int _wX0, _wY0, _wW0, _wH0;
 
         private bool Unlocked => _config?.Display.Locked == false;
+
+        private (Border Panel, string Id)? WidgetAt(Native.POINT sp)
+        {
+            if (PresentationSource.FromVisual(_shell) == null) return null;
+            var hit = _shell.InputHitTest(_shell.PointFromScreen(new Point(sp.X, sp.Y))) as DependencyObject;
+            while (hit != null)
+            {
+                if (hit == _gripBar) return null;
+                if (hit is Border b && b.Tag is WidgetTag t) return (b, t.Id);
+                hit = hit is Visual || hit is System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(hit) : LogicalTreeHelper.GetParent(hit);
+            }
+            return null;
+        }
+
+        private bool OnGrip(Native.POINT sp)
+        {
+            if (_gripBar.Visibility != Visibility.Visible) return false;
+            var p = _gripBar.PointFromScreen(new Point(sp.X, sp.Y));
+            return p.X >= 0 && p.Y >= 0 && p.X < _gripBar.ActualWidth && p.Y < _gripBar.ActualHeight;
+        }
 
         private DragKind ZoneAt(Native.POINT p)
         {
@@ -727,29 +904,62 @@ namespace SkonDeck
             if (p.X - r.Left < Edge) k |= DragKind.Left; else if (r.Right - p.X <= Edge) k |= DragKind.Right;
             if (p.Y - r.Top < Edge) k |= DragKind.Top; else if (r.Bottom - p.Y <= Edge) k |= DragKind.Bottom;
             if (k != DragKind.None) return k;
-            return HitTarget(p.X, p.Y) == null ? DragKind.Move : DragKind.None;
+            if (HitTarget(p.X, p.Y) != null) return DragKind.None; // 버튼·탭·칩: 보통처럼 누르기
+            if (OnGrip(p)) return DragKind.Move;
+            var w = WidgetAt(p);
+            if (w == null) return DragKind.Move;
+            var lp = w.Value.Panel.PointFromScreen(new Point(p.X, p.Y));
+            bool corner = lp.X > w.Value.Panel.ActualWidth - 48 && lp.Y > w.Value.Panel.ActualHeight - 48;
+            return corner ? DragKind.WidgetSize : DragKind.Widget;
         }
 
         private static Cursor? CursorFor(DragKind k) => k switch
         {
             DragKind.Left or DragKind.Right => Cursors.SizeWE,
             DragKind.Top or DragKind.Bottom => Cursors.SizeNS,
-            DragKind.Left | DragKind.Top or DragKind.Right | DragKind.Bottom => Cursors.SizeNWSE,
+            DragKind.Left | DragKind.Top or DragKind.Right | DragKind.Bottom or DragKind.WidgetSize => Cursors.SizeNWSE,
             DragKind.Right | DragKind.Top or DragKind.Left | DragKind.Bottom => Cursors.SizeNESW,
-            DragKind.Move => Cursors.SizeAll,
+            DragKind.Move or DragKind.Widget => Cursors.SizeAll,
             _ => null,
         };
 
         private void DragDown(object sender, MouseButtonEventArgs e)
         {
-            if (!Unlocked || _hwnd == IntPtr.Zero) return;
+            if (!Unlocked || _hwnd == IntPtr.Zero || _config == null) return;
             Native.GetCursorPos(out var p);
             var k = ZoneAt(p);
-            if (k == DragKind.None) return; // 버튼 위: 보통처럼 누르기
+            if (k == DragKind.None) return;
+
+            if (k is DragKind.Widget or DragKind.WidgetSize)
+            {
+                if (!_canvas)
+                {
+                    // 기본 가로 배치에서 칸을 처음 끌면, 같은 모양의 위젯 판으로 바꾼 뒤 끈다
+                    _config.Widgets = WidgetPlace.Classic();
+                    Arrange(_config);
+                    ApplyTextScale(_config.Display.TextScale);
+                    ApplyLockLook();
+                    RefreshCalendar();
+                    UpdateLayout();
+                    k = ZoneAt(p);
+                    if (k is not (DragKind.Widget or DragKind.WidgetSize)) return;
+                }
+                var w = WidgetAt(p);
+                if (w == null) return;
+                _wPanel = w.Value.Panel;
+                _wPlace = _places.Find(x => x.Id == w.Value.Id);
+                if (_wPlace == null) return;
+                _wFrom = _root.PointFromScreen(new Point(p.X, p.Y));
+                (_wX0, _wY0, _wW0, _wH0) = (_wPlace.X, _wPlace.Y, _wPlace.W, _wPlace.H);
+                System.Windows.Controls.Panel.SetZIndex(_wPanel, 10);
+            }
+            else
+            {
+                RemoveAppBar(); // 위·아래에 붙여 둔 자리를 풀어야 자유롭게 움직인다
+            }
             _drag = k;
             _dragFrom = p;
             Native.GetWindowRect(_hwnd, out _dragRect);
-            RemoveAppBar(); // 위·아래에 붙여 둔 자리를 풀어야 자유롭게 움직인다
             CaptureMouse();
             e.Handled = true;
         }
@@ -764,18 +974,40 @@ namespace SkonDeck
                 ForceCursor = Cursor != null;
                 return;
             }
-            int dx = p.X - _dragFrom.X, dy = p.Y - _dragFrom.Y;
+            e.Handled = true;
+
+            if (_drag is DragKind.Widget or DragKind.WidgetSize)
+            {
+                if (_wPlace == null || _wPanel == null) return;
+                var now = _root.PointFromScreen(new Point(p.X, p.Y));
+                double cw = _root.ActualWidth / WidgetPlace.Grid, ch = _root.ActualHeight / WidgetPlace.Grid;
+                int dx = (int)Math.Round((now.X - _wFrom.X) / cw), dy = (int)Math.Round((now.Y - _wFrom.Y) / ch);
+                if (_drag == DragKind.Widget)
+                {
+                    _wPlace.X = Math.Clamp(_wX0 + dx, 0, WidgetPlace.Grid - _wPlace.W);
+                    _wPlace.Y = Math.Clamp(_wY0 + dy, 0, WidgetPlace.Grid - _wPlace.H);
+                }
+                else
+                {
+                    _wPlace.W = Math.Clamp(_wW0 + dx, 2, WidgetPlace.Grid - _wPlace.X);
+                    _wPlace.H = Math.Clamp(_wH0 + dy, 2, WidgetPlace.Grid - _wPlace.Y);
+                }
+                Grid.SetColumn(_wPanel, _wPlace.X); Grid.SetColumnSpan(_wPanel, _wPlace.W);
+                Grid.SetRow(_wPanel, _wPlace.Y); Grid.SetRowSpan(_wPanel, _wPlace.H);
+                return;
+            }
+
+            int ddx = p.X - _dragFrom.X, ddy = p.Y - _dragFrom.Y;
             var r = _dragRect;
-            if (_drag == DragKind.Move) { r.Left += dx; r.Right += dx; r.Top += dy; r.Bottom += dy; }
+            if (_drag == DragKind.Move) { r.Left += ddx; r.Right += ddx; r.Top += ddy; r.Bottom += ddy; }
             else
             {
-                if (_drag.HasFlag(DragKind.Left)) r.Left = Math.Min(r.Left + dx, r.Right - MinW);
-                if (_drag.HasFlag(DragKind.Right)) r.Right = Math.Max(r.Right + dx, r.Left + MinW);
-                if (_drag.HasFlag(DragKind.Top)) r.Top = Math.Min(r.Top + dy, r.Bottom - MinH);
-                if (_drag.HasFlag(DragKind.Bottom)) r.Bottom = Math.Max(r.Bottom + dy, r.Top + MinH);
+                if (_drag.HasFlag(DragKind.Left)) r.Left = Math.Min(r.Left + ddx, r.Right - MinW);
+                if (_drag.HasFlag(DragKind.Right)) r.Right = Math.Max(r.Right + ddx, r.Left + MinW);
+                if (_drag.HasFlag(DragKind.Top)) r.Top = Math.Min(r.Top + ddy, r.Bottom - MinH);
+                if (_drag.HasFlag(DragKind.Bottom)) r.Bottom = Math.Max(r.Bottom + ddy, r.Top + MinH);
             }
             Native.SetWindowPos(_hwnd, IntPtr.Zero, r.Left, r.Top, r.Width, r.Height, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
-            e.Handled = true;
         }
 
         private void DragUp(object sender, MouseButtonEventArgs e)
@@ -788,10 +1020,25 @@ namespace SkonDeck
 
         private void FinishDrag()
         {
+            var kind = _drag;
             _drag = DragKind.None;
-            Native.GetWindowRect(_hwnd, out var r);
             if (_config == null) return;
             var copy = ConfigStore.Clone(_config);
+            if (kind is DragKind.Widget or DragKind.WidgetSize)
+            {
+                if (_wPanel != null) System.Windows.Controls.Panel.SetZIndex(_wPanel, 0);
+                copy.Widgets = _places.ConvertAll(x => new WidgetPlace { Id = x.Id, X = x.X, Y = x.Y, W = x.W, H = x.H });
+                SaveQuietly(copy);
+                _places = WidgetPlace.Normalize(copy.Widgets);
+                Log.Write($"칸 옮김: {_wPlace?.Id} ({_wPlace?.X},{_wPlace?.Y} {_wPlace?.W}x{_wPlace?.H})");
+                _wPanel = null; _wPlace = null;
+                Arrange(_config);
+                ApplyTextScale(_config.Display.TextScale);
+                ApplyLockLook();
+                RefreshCalendar();
+                return;
+            }
+            Native.GetWindowRect(_hwnd, out var r);
             copy.Display.Area = "free";
             copy.Display.FreeRect = new[] { r.Left, r.Top, r.Right, r.Bottom };
             SaveQuietly(copy);
@@ -799,7 +1046,7 @@ namespace SkonDeck
             Log.Write($"덱 자리 마우스로 바꿈: ({r.Left},{r.Top} {r.Width}x{r.Height})");
         }
 
-        /// <summary>잠금을 바꾼다(트레이 메뉴·단축 동작). 풀면 테두리를 보여 준다.</summary>
+        /// <summary>잠금을 바꾼다(트레이 메뉴·손잡이 줄의 잠그기). 풀면 테두리와 손잡이 줄을 보여 준다.</summary>
         public void SetLocked(bool locked)
         {
             if (_config == null) return;
@@ -808,17 +1055,35 @@ namespace SkonDeck
             SaveQuietly(copy);
             ApplyLockLook();
             Toast(locked
-                ? "덱 위치·크기를 잠갔어요."
-                : "잠금을 풀었어요. 테두리를 끌면 크기가, 버튼 없는 빈 곳을 끌면 위치가 바뀌어요. 다 되면 잠가 주세요.");
+                ? "덱과 칸 자리를 잠갔어요."
+                : "잠금을 풀었어요. 위 파란 줄을 끌면 덱이, 칸 안 빈 곳을 끌면 칸이 옮겨져요. 다 되면 '잠그기'를 눌러 주세요.");
         }
 
         public bool IsLocked => _config?.Display.Locked != false;
+
+        /// <summary>기본 가로 배치로 되돌린다(트레이 메뉴).</summary>
+        public void ResetWidgets()
+        {
+            if (_config == null) return;
+            var copy = ConfigStore.Clone(_config);
+            copy.Widgets = null;
+            SaveQuietly(copy);
+            ReloadConfig(false);
+            Toast("칸 배치를 기본 가로 배치로 되돌렸어요.");
+        }
 
         private void ApplyLockLook()
         {
             bool open = Unlocked;
             BorderBrush = open ? new SolidColorBrush(Color.FromRgb(0x4A, 0x9E, 0xFF)) : null;
             BorderThickness = new Thickness(open ? 3 : 0);
+            _gripBar.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var m in _cornerMarks) m.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var pnl in _widgetPanels.Values)
+            {
+                pnl.BorderBrush = open ? new SolidColorBrush(Color.FromArgb(0x99, 0x4A, 0x9E, 0xFF)) : null;
+                pnl.BorderThickness = new Thickness(open ? 2 : 0);
+            }
             if (!open) { Cursor = null; ForceCursor = false; }
         }
 
@@ -849,7 +1114,10 @@ namespace SkonDeck
 
             _config = cfg;
             _profile = cfg.Profiles.Find(p => p.Name == cfg.ActiveProfile) ?? cfg.Profiles[0];
+            _textScale = Math.Clamp(cfg.Display.TextScale, 80, 160) / 100.0;
+            Arrange(cfg);
             ApplyTextScale(cfg.Display.TextScale);
+            ApplyLockLook();
             BuildPage();
             Reposition();
             _codexTimer.Interval = TimeSpan.FromMinutes(Math.Max(2, cfg.Usage.CodexRefreshMinutes));
@@ -1023,10 +1291,10 @@ namespace SkonDeck
             _rightCal.Child = null;
             var c = _config?.Calendar;
             bool on = c?.Enabled ?? true;
-            bool right = string.Equals(c?.Position, "right", StringComparison.OrdinalIgnoreCase);
+            bool right = !_canvas && string.Equals(c?.Position, "right", StringComparison.OrdinalIgnoreCase);
             _leftCal.Visibility = on && !right ? Visibility.Visible : Visibility.Collapsed;
             _rightCal.Visibility = on && right ? Visibility.Visible : Visibility.Collapsed;
-            _clock.FontSize = on && !right ? 64 : 76;
+            _clock.FontSize = on && !right && !_canvas ? 64 : 76;
             if (!on) return;
             try
             {
@@ -1127,6 +1395,7 @@ namespace SkonDeck
         public void Toast(string message)
         {
             _toast.Text = message;
+            _toastHost.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
             _toastTimer.Stop();
             _toastTimer.Start();
             Log.Write("알림: " + message);

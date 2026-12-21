@@ -18,6 +18,9 @@ namespace SkonDeck
         public SystemInfoConfig SystemInfo { get; set; } = new();
         /// <summary>"창 배치 저장" 버튼으로 저장한 창 배치들.</summary>
         public List<WindowLayout> WindowLayouts { get; set; } = new();
+        /// <summary>덱 안 칸(위젯) 자리. 비어 있으면 기본 가로 배치(왼쪽 시계·달력 | 버튼 | 오른쪽 사용량).
+        /// 있으면 덱을 24x24 칸으로 나눈 판에 각 위젯을 놓는다.</summary>
+        public List<WidgetPlace>? Widgets { get; set; }
         public List<ProfileConfig> Profiles { get; set; } = new();
     }
 
@@ -162,6 +165,56 @@ namespace SkonDeck
         /// <summary>마우스로 정한 자리("free"). 다른 창이 그 자리를 피하지는 않는다.</summary>
         internal bool IsFree => string.Equals(Area, "free", StringComparison.OrdinalIgnoreCase);
         internal bool IsHalf => string.Equals(Area, "bottom", StringComparison.OrdinalIgnoreCase) || string.Equals(Area, "top", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>덱 안 위젯 한 개의 자리. X·Y·W·H는 24칸 판 기준(0~24).</summary>
+    public sealed class WidgetPlace
+    {
+        /// <summary>clock(시계·날짜·교시), calendar(달력), buttons(버튼판), system(skondeck 제목·시스템 정보), codex, claude</summary>
+        public string Id { get; set; } = "";
+        public int X { get; set; }
+        public int Y { get; set; }
+        public int W { get; set; } = 6;
+        public int H { get; set; } = 6;
+
+        public const int Grid = 24;
+        public static readonly string[] Ids = { "clock", "calendar", "buttons", "system", "codex", "claude" };
+
+        /// <summary>지금 기본 가로 배치와 같은 자리.</summary>
+        public static List<WidgetPlace> Classic() => new()
+        {
+            new() { Id = "clock", X = 0, Y = 0, W = 5, H = 8 },
+            new() { Id = "calendar", X = 0, Y = 8, W = 5, H = 16 },
+            new() { Id = "buttons", X = 5, Y = 0, W = 13, H = 24 },
+            new() { Id = "system", X = 18, Y = 0, W = 6, H = 8 },
+            new() { Id = "codex", X = 18, Y = 8, W = 6, H = 8 },
+            new() { Id = "claude", X = 18, Y = 16, W = 6, H = 8 },
+        };
+
+        /// <summary>세로로 긴 자리에 맞춘 배치: 위에 시계·달력·시스템, 가운데 버튼, 아래 사용량.</summary>
+        public static List<WidgetPlace> Stacked() => new()
+        {
+            new() { Id = "clock", X = 0, Y = 0, W = 8, H = 8 },
+            new() { Id = "calendar", X = 8, Y = 0, W = 8, H = 8 },
+            new() { Id = "system", X = 16, Y = 0, W = 8, H = 8 },
+            new() { Id = "buttons", X = 0, Y = 8, W = 24, H = 12 },
+            new() { Id = "codex", X = 0, Y = 20, W = 12, H = 4 },
+            new() { Id = "claude", X = 12, Y = 20, W = 12, H = 4 },
+        };
+
+        /// <summary>빠진 위젯은 기본 자리로 채우고, 판 밖으로 나간 값은 안으로 맞춘다.</summary>
+        public static List<WidgetPlace> Normalize(List<WidgetPlace> list)
+        {
+            var result = new List<WidgetPlace>();
+            var classic = Classic();
+            foreach (var id in Ids)
+            {
+                var w = list.Find(x => x.Id == id) ?? classic.Find(x => x.Id == id)!;
+                int ww = Math.Clamp(w.W, 2, Grid), hh = Math.Clamp(w.H, 2, Grid);
+                result.Add(new WidgetPlace { Id = id, W = ww, H = hh, X = Math.Clamp(w.X, 0, Grid - ww), Y = Math.Clamp(w.Y, 0, Grid - hh) });
+            }
+            return result;
+        }
     }
 
     public sealed class ProfileConfig

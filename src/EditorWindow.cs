@@ -81,7 +81,7 @@ namespace SkonDeck
         private readonly TextBlock _status = new() { Foreground = B("#FFC970"), FontSize = 16, Margin = new Thickness(16, 8, 16, 12), TextWrapping = TextWrapping.Wrap };
 
         private readonly HashSet<string> _deletedLayouts = new();
-        private bool _areaTouched, _lockTouched;
+        private bool _areaTouched, _lockTouched, _widgetsTouched;
 
         // 끌어 옮기기
         private Border? _dragSource;
@@ -281,8 +281,18 @@ namespace SkonDeck
                 })));
                 _props.Children.Add(sizePanel);
                 _props.Children.Add(sizeInfo);
-                _props.Children.Add(Check("덱 위치·크기 잠그기(풀면 마우스로 옮기고 크기를 바꿔요)", _cfg.Display.Locked, v => { _cfg.Display.Locked = v; _lockTouched = true; Dirty(); }));
-                _props.Children.Add(Note("잠금을 풀면 덱 둘레에 파란 테두리가 생겨요. 테두리를 끌면 크기가, 버튼 없는 빈 곳을 끌면 위치가 바뀌고, 놓은 자리는 '마우스로 정한 자리'로 저장돼요. 다 되면 다시 잠가 주세요(트레이 메뉴에서도 돼요)."));
+                _props.Children.Add(Check("덱·칸 자리 잠그기(풀면 마우스로 옮기고 크기를 바꿔요)", _cfg.Display.Locked, v => { _cfg.Display.Locked = v; _lockTouched = true; Dirty(); }));
+                _props.Children.Add(Note("잠금을 풀면 덱 위에 파란 줄이 생겨요. 그 줄을 끌면 덱이 옮겨지고, 덱 테두리를 끌면 덱 크기가 바뀌어요. 칸(시계·달력·버튼·사용량) 안 빈 곳을 끌면 칸이 옮겨지고, 칸 오른쪽 아래 모서리를 끌면 칸 크기가 바뀌어요. 다 되면 파란 줄의 '잠그기'를 눌러 주세요."));
+                string[] lays = { "기본(왼쪽 시계·가운데 버튼·오른쪽 사용량)", "세로로 쌓기(위 시계·달력, 가운데 버튼, 아래 사용량)", "직접 배치(덱에서 끌어 옮긴 그대로)" };
+                string curLay = _cfg.Widgets is not { Count: > 0 } ? lays[0] : lays[2];
+                _props.Children.Add(Field("칸 배치", Combo(lays, curLay, v =>
+                {
+                    if (v == lays[0]) _cfg.Widgets = null;
+                    else if (v == lays[1]) _cfg.Widgets = WidgetPlace.Stacked();
+                    else if (_cfg.Widgets is not { Count: > 0 }) _cfg.Widgets = WidgetPlace.Classic();
+                    _widgetsTouched = true;
+                    Dirty();
+                })));
                 {
                     var val = new TextBlock { FontSize = 17, Foreground = Text, Width = 60, VerticalAlignment = VerticalAlignment.Center, Text = $"{_cfg.Display.TextScale}%" };
                     var slider = new Slider { Minimum = 80, Maximum = 160, Value = Math.Clamp(_cfg.Display.TextScale, 80, 160), TickFrequency = 5, IsSnapToTickEnabled = true, Width = 260, VerticalAlignment = VerticalAlignment.Center };
@@ -860,6 +870,7 @@ namespace SkonDeck
                     _cfg.Display.FreeRect = disk.Display.FreeRect;
                     if (!_areaTouched) _cfg.Display.Area = disk.Display.Area;
                     if (!_lockTouched) _cfg.Display.Locked = disk.Display.Locked;
+                    if (!_widgetsTouched) _cfg.Widgets = disk.Widgets;
                 }
                 if (disk != null)
                     foreach (var lay in disk.WindowLayouts)
