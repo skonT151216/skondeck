@@ -22,11 +22,37 @@ namespace SkonDeck
         {
             var all = Monitors.All();
             var edge = Monitors.Pick(all, cfg?.Display.Monitor);
-            return all.Where(m => edge == null || m.Device != edge.Device)
-                      .OrderBy(m => m.Bounds.Left).ThenBy(m => m.Bounds.Top).ToList();
+            var list = new List<MonitorInfo>();
+            foreach (var m in all)
+            {
+                if (edge != null && m.Device == edge.Device)
+                {
+                    // 버튼판이 화면 절반만 쓰면, 나머지 절반은 창 정리에 쓴다
+                    if (cfg?.Display.IsHalf != true) continue;
+                    var deck = cfg.Display.AreaOf(m.Bounds);
+                    var w = m.Work;
+                    if (cfg.Display.Area == "bottom") w.Bottom = Math.Min(w.Bottom, deck.Top); else w.Top = Math.Max(w.Top, deck.Bottom);
+                    list.Add(m with { Work = w });
+                    continue;
+                }
+                list.Add(m);
+            }
+            return list.OrderBy(m => m.Bounds.Left).ThenBy(m => m.Bounds.Top).ToList();
         }
 
-        private static MonitorInfo? Edge(DeckConfig? cfg) => Monitors.Pick(Monitors.All(), cfg?.Display.Monitor);
+        /// <summary>버튼판이 차지하는 자리. 그 안의 창은 건드리지 않는다.</summary>
+        private static Native.RECT? DeckArea(DeckConfig? cfg)
+        {
+            var edge = Monitors.Pick(Monitors.All(), cfg?.Display.Monitor);
+            if (edge == null) return null;
+            return (cfg?.Display ?? new DisplayConfig()).AreaOf(edge.Bounds);
+        }
+
+        private static bool InRect(Native.RECT r, Native.RECT a)
+        {
+            int cx = (r.Left + r.Right) / 2, cy = (r.Top + r.Bottom) / 2;
+            return cx >= a.Left && cx < a.Right && cy >= a.Top && cy < a.Bottom;
+        }
 
         // ───────────── 창 고르기 ─────────────
 
@@ -42,13 +68,13 @@ namespace SkonDeck
         {
             var list = new List<Win>();
             uint me = (uint)Environment.ProcessId;
-            var edge = Edge(cfg);
+            var deck = DeckArea(cfg);
             EnumWindows((h, _) =>
             {
                 try
                 {
                     var w = Describe(h, me);
-                    if (w != null && (edge == null || w.Min || !OnMonitor(w.Rect, edge))) list.Add(w);
+                    if (w != null && (deck == null || w.Min || !InRect(w.Rect, deck.Value))) list.Add(w);
                 }
                 catch { }
                 return true;
@@ -103,8 +129,8 @@ namespace SkonDeck
             if (root != IntPtr.Zero) h = root;
             var w = Describe(h, (uint)Environment.ProcessId);
             if (w == null) return null;
-            var edge = Edge(cfg);
-            if (edge != null && !w.Min && OnMonitor(w.Rect, edge)) return null;
+            var deck = DeckArea(cfg);
+            if (deck != null && !w.Min && InRect(w.Rect, deck.Value)) return null;
             return w;
         }
 
@@ -275,7 +301,7 @@ namespace SkonDeck
         public static async Task<string> RestoreAsync(DeckConfig? cfg, WindowLayout layout, bool launchMissing)
         {
             var mons = Monitors.All();
-            var edge = Edge(cfg);
+            var edge = cfg?.Display.IsHalf == true ? null : Monitors.Pick(mons, cfg?.Display.Monitor);
             var open = List(cfg);
             var used = new HashSet<IntPtr>();
             int placed = 0, skippedMonitor = 0, missing = 0, denied = 0, launched = 0;

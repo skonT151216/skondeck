@@ -112,7 +112,7 @@ namespace SkonDeck
                 await RefreshCodexAsync();
                 await RefreshClaudeOAuthAsync();
             };
-            Closed += (_, _) => _watcher?.Dispose();
+            Closed += (_, _) => { _watcher?.Dispose(); RemoveAppBar(); };
 
             ReloadConfig(false);
             WatchConfig();
@@ -127,6 +127,13 @@ namespace SkonDeck
             _root.Margin = new Thickness(12);
             _root.Width = DesignWidth - 24;
             _root.Height = DesignHeight - 24;
+            // 화면 비율이 2560x720과 달라도(예: 2880x900) 위아래·좌우 빈틈 없이 꽉 차게, 높이 720 기준으로 너비를 맞춘다
+            SizeChanged += (_, _) =>
+            {
+                if (ActualWidth < 10 || ActualHeight < 10) return;
+                double w = DesignHeight * ActualWidth / ActualHeight;
+                _root.Width = Math.Clamp(w, 1400, 4000) - 24;
+            };
             _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(560, GridUnitType.Star) });
             _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1400, GridUnitType.Star) });
             _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(600, GridUnitType.Star) });
@@ -322,6 +329,13 @@ namespace SkonDeck
 
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
+            if (_appBarMsg != 0 && msg == _appBarMsg)
+            {
+                // 다른 앱바(작업 표시줄 등)가 자리를 바꾸면 다시 맞춘다
+                if (wParam.ToInt64() == AppBar.ABN_POSCHANGED) RepositionLater(TimeSpan.FromMilliseconds(300));
+                handled = true;
+                return IntPtr.Zero;
+            }
             switch (msg)
             {
                 case Native.WM_MOUSEACTIVATE:
@@ -514,14 +528,19 @@ namespace SkonDeck
 
             if (target != null)
             {
-                var r = target.Bounds;
+                var disp = _config?.Display ?? new DisplayConfig();
+                var r = disp.AreaOf(target.Bounds);
+                if (disp.IsHalf) r = ReserveAppBar(r, disp.Area == "top"); // 그 자리를 비워 두게 해서 다른 창이 최대화해도 덮지 않게
+                else RemoveAppBar();
                 Native.SetWindowPos(_hwnd, z, r.Left, r.Top, r.Width, r.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
-                _status.Text = $"엣지 화면: {target.Bounds.Width}x{target.Bounds.Height} ({target.Index}번 모니터)";
+                string part = _config?.Display.IsHalf == true ? (_config.Display.Area == "top" ? " 위쪽" : " 아래쪽") + $" {_config.Display.HeightPercent}%" : "";
+                _status.Text = $"덱 화면: {target.Index}번 모니터 {target.Bounds.Width}x{target.Bounds.Height}{part} ({r.Width}x{r.Height})";
                 Log.Write("엣지 화면 위치 맞춤: " + target);
             }
             else
             {
                 // 엣지를 못 찾으면 주 모니터에 작은 창으로 띄워 시험할 수 있게 한다
+                RemoveAppBar();
                 var primary = all.Find(m => m.IsPrimary) ?? (all.Count > 0 ? all[0] : null);
                 if (primary != null)
                 {
@@ -533,6 +552,51 @@ namespace SkonDeck
                 _status.Text = $"엣지 화면을 찾지 못해 작은 창으로 띄웠어요. 연결된 화면: {list}. 엣지가 연결돼 있다면 '편집'에서 엣지 화면 번호를 골라 주세요(화면 복제가 아니라 '확장'으로 연결해야 해요).";
                 Log.Write("엣지 화면을 못 찾음. 모니터 목록: " + string.Join(" / ", all));
             }
+        }
+
+        // ───────────── 화면 절반에 띄울 때: 앱바로 자리를 비워 두기 ─────────────
+
+        private uint _appBarMsg;
+        private bool _appBarOn;
+
+        /// <summary>작업 표시줄처럼 화면 한쪽을 차지해서, 다른 창이 최대화할 때 이 자리를 피하게 한다.</summary>
+        private Native.RECT ReserveAppBar(Native.RECT want, bool top)
+        {
+            try
+            {
+                if (_appBarMsg == 0) _appBarMsg = AppBar.RegisterWindowMessage("skondeck-appbar");
+                var abd = new AppBar.APPBARDATA { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<AppBar.APPBARDATA>(), hWnd = _hwnd, uCallbackMessage = _appBarMsg };
+                if (!_appBarOn)
+                {
+                    AppBar.SHAppBarMessage(AppBar.ABM_NEW, ref abd);
+                    _appBarOn = true;
+                }
+                int h = want.Height;
+                abd.uEdge = top ? AppBar.ABE_TOP : AppBar.ABE_BOTTOM;
+                abd.rc = want;
+                AppBar.SHAppBarMessage(AppBar.ABM_QUERYPOS, ref abd);
+                // 작업 표시줄 같은 다른 앱바를 피한 자리에서 높이를 다시 맞춘다
+                if (top) abd.rc.Bottom = abd.rc.Top + h; else abd.rc.Top = abd.rc.Bottom - h;
+                AppBar.SHAppBarMessage(AppBar.ABM_SETPOS, ref abd);
+                return abd.rc;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("화면 자리 비우기 실패: " + ex.GetType().Name);
+                return want;
+            }
+        }
+
+        private void RemoveAppBar()
+        {
+            if (!_appBarOn) return;
+            try
+            {
+                var abd = new AppBar.APPBARDATA { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<AppBar.APPBARDATA>(), hWnd = _hwnd };
+                AppBar.SHAppBarMessage(AppBar.ABM_REMOVE, ref abd);
+            }
+            catch { }
+            _appBarOn = false;
         }
 
         private void RepositionLater(TimeSpan delay)

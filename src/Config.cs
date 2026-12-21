@@ -128,6 +128,28 @@ namespace SkonDeck
         /// <summary>"auto", 모니터 순번("2"), 또는 장치 이름("\\.\DISPLAY2").</summary>
         public string Monitor { get; set; } = "auto";
         public bool Topmost { get; set; } = true;
+        /// <summary>그 화면에서 쓸 부분: "full"(전체), "bottom"(아래쪽에 붙이기), "top"(위쪽에 붙이기).</summary>
+        public string Area { get; set; } = "full";
+        /// <summary>위·아래에 붙일 때 높이(화면 높이의 %, 10~90). 예: 2880x1800에서 50 → 2880x900.</summary>
+        public int HeightPercent { get; set; } = 50;
+        /// <summary>위·아래에 붙일 때 너비(화면 너비의 %, 30~100). 100보다 작으면 가운데에 놓는다.</summary>
+        public int WidthPercent { get; set; } = 100;
+
+        /// <summary>버튼판이 차지하는 자리(실제 픽셀).</summary>
+        internal Native.RECT AreaOf(Native.RECT bounds)
+        {
+            if (!IsHalf) return bounds;
+            var r = bounds;
+            int h = (int)Math.Round(bounds.Height * Math.Clamp(HeightPercent, 10, 90) / 100.0);
+            int w = (int)Math.Round(bounds.Width * Math.Clamp(WidthPercent, 30, 100) / 100.0);
+            r.Left = bounds.Left + (bounds.Width - w) / 2;
+            r.Right = r.Left + w;
+            if (string.Equals(Area, "bottom", StringComparison.OrdinalIgnoreCase)) r.Top = bounds.Bottom - h;
+            else r.Bottom = bounds.Top + h;
+            return r;
+        }
+
+        internal bool IsHalf => string.Equals(Area, "bottom", StringComparison.OrdinalIgnoreCase) || string.Equals(Area, "top", StringComparison.OrdinalIgnoreCase);
     }
 
     public sealed class ProfileConfig

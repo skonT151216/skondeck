@@ -110,6 +110,31 @@ namespace SkonDeck
         public static int HighY(IntPtr lParam) => (short)((lParam.ToInt64() >> 16) & 0xFFFF);
     }
 
+    /// <summary>앱바(작업 표시줄처럼 화면 한쪽을 차지하는 창) 등록.</summary>
+    internal static class AppBar
+    {
+        public const uint ABM_NEW = 0, ABM_REMOVE = 1, ABM_QUERYPOS = 2, ABM_SETPOS = 3;
+        public const uint ABE_TOP = 1, ABE_BOTTOM = 3;
+        public const long ABN_POSCHANGED = 1;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct APPBARDATA
+        {
+            public int cbSize;
+            public IntPtr hWnd;
+            public uint uCallbackMessage;
+            public uint uEdge;
+            public Native.RECT rc;
+            public IntPtr lParam;
+        }
+
+        [DllImport("shell32.dll")]
+        public static extern UIntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern uint RegisterWindowMessage(string name);
+    }
+
     /// <summary>연결된 모니터 하나의 정보(실제 픽셀 단위).</summary>
     internal sealed record MonitorInfo(int Index, string Device, Native.RECT Bounds, Native.RECT Work, bool IsPrimary)
     {

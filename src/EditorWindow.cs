@@ -236,7 +236,41 @@ namespace SkonDeck
                     _cfg.Display.Monitor = monItems[Array.IndexOf(monNames, v)].V;
                     Dirty();
                 })));
-                _props.Children.Add(Note("보통은 '자동'이면 돼요. 엣지를 못 찾으면 여기서 엣지 화면 번호를 골라 저장해 주세요. 번호는 '모니터 번호 보기'와 다를 수 있어요(이 목록은 엣지를 포함해요)."));
+                string[] areas = { "화면 전체", "아래쪽에 붙이기", "위쪽에 붙이기" };
+                string curArea = _cfg.Display.Area switch { "bottom" => areas[1], "top" => areas[2], _ => areas[0] };
+                var sizeInfo = new TextBlock { FontSize = 15, Foreground = Quiet, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
+                void ShowSize()
+                {
+                    var target = Monitors.Pick(Monitors.All(), _cfg.Display.Monitor);
+                    if (target == null) { sizeInfo.Text = "고른 화면을 지금 찾지 못했어요."; return; }
+                    var r = _cfg.Display.AreaOf(target.Bounds);
+                    sizeInfo.Text = $"버튼판 크기: {r.Width}x{r.Height} (화면 {target.Bounds.Width}x{target.Bounds.Height})";
+                }
+                var sizePanel = new StackPanel();
+                StackPanel PercentRow(string label, int min, int max, Func<int> get, Action<int> set)
+                {
+                    var val = new TextBlock { FontSize = 17, Foreground = Text, Width = 60, VerticalAlignment = VerticalAlignment.Center, Text = $"{get()}%" };
+                    var slider = new Slider { Minimum = min, Maximum = max, Value = Math.Clamp(get(), min, max), TickFrequency = 5, IsSnapToTickEnabled = true, Width = 260, VerticalAlignment = VerticalAlignment.Center };
+                    slider.ValueChanged += (_, e) => { set((int)e.NewValue); val.Text = $"{(int)e.NewValue}%"; Dirty(); ShowSize(); };
+                    var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+                    row.Children.Add(new TextBlock { Text = label, FontSize = 16, Foreground = Quiet, Width = 50, VerticalAlignment = VerticalAlignment.Center });
+                    row.Children.Add(slider);
+                    row.Children.Add(val);
+                    return row;
+                }
+                sizePanel.Children.Add(PercentRow("높이", 10, 90, () => _cfg.Display.HeightPercent, v => _cfg.Display.HeightPercent = v));
+                sizePanel.Children.Add(PercentRow("너비", 30, 100, () => _cfg.Display.WidthPercent, v => _cfg.Display.WidthPercent = v));
+                sizePanel.Visibility = _cfg.Display.IsHalf ? Visibility.Visible : Visibility.Collapsed;
+                _props.Children.Add(Field("그 화면에서 쓸 부분", Combo(areas, curArea, v =>
+                {
+                    _cfg.Display.Area = v == areas[1] ? "bottom" : v == areas[2] ? "top" : "full";
+                    sizePanel.Visibility = _cfg.Display.IsHalf ? Visibility.Visible : Visibility.Collapsed;
+                    Dirty(); ShowSize();
+                })));
+                _props.Children.Add(sizePanel);
+                _props.Children.Add(sizeInfo);
+                ShowSize();
+                _props.Children.Add(Note("보통은 '자동'과 '화면 전체'면 돼요(제논 엣지처럼 가로로 긴 화면을 찾아요). 보통 화면의 일부에 띄우려면 그 화면 번호와 '아래쪽에 붙이기'(또는 위쪽)를 고르고 높이·너비를 정해 저장해 주세요. 버튼판은 그 크기에 맞춰 늘어나고, 다른 창을 최대화하면 나머지 자리에만 꽉 차요."));
 
                 var cal = _cfg.Calendar;
                 _props.Children.Add(Heading("달력"));
