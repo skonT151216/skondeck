@@ -234,6 +234,7 @@ namespace SkonDeck
                 _props.Children.Add(Field("skondeck을 띄울 화면", Combo(monNames, curMon.N ?? monNames[0], v =>
                 {
                     _cfg.Display.Monitor = monItems[Array.IndexOf(monNames, v)].V;
+                    _cfg.Display.MonitorKey = mons.Find(m => m.Index.ToString() == _cfg.Display.Monitor)?.Key ?? "";
                     Dirty();
                 })));
                 string[] areas = { "화면 전체", "아래쪽에 붙이기", "위쪽에 붙이기" };
@@ -241,7 +242,7 @@ namespace SkonDeck
                 var sizeInfo = new TextBlock { FontSize = 15, Foreground = Quiet, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
                 void ShowSize()
                 {
-                    var target = Monitors.Pick(Monitors.All(), _cfg.Display.Monitor);
+                    var target = Monitors.Pick(Monitors.All(), _cfg.Display);
                     if (target == null) { sizeInfo.Text = "고른 화면을 지금 찾지 못했어요."; return; }
                     var r = _cfg.Display.AreaOf(target.Bounds);
                     sizeInfo.Text = $"버튼판 크기: {r.Width}x{r.Height} (화면 {target.Bounds.Width}x{target.Bounds.Height})";
@@ -910,7 +911,7 @@ namespace SkonDeck
         {
             var hwnd = new WindowInteropHelper(this).Handle;
             var all = Monitors.All();
-            MonitorInfo? m = _onEdge ? Monitors.Pick(all, _cfg.Display.Monitor) : null;
+            MonitorInfo? m = _onEdge ? Monitors.Pick(all, _cfg.Display) : null;
             m ??= all.Find(x => x.IsPrimary) ?? (all.Count > 0 ? all[0] : null);
             if (m == null) return;
             var r = _onEdge ? m.Bounds : m.Work;

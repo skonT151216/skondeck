@@ -21,7 +21,7 @@ namespace SkonDeck
         public static List<MonitorInfo> UserMonitors(DeckConfig? cfg)
         {
             var all = Monitors.All();
-            var edge = Monitors.Pick(all, cfg?.Display.Monitor);
+            var edge = Monitors.Pick(all, cfg?.Display);
             var list = new List<MonitorInfo>();
             foreach (var m in all)
             {
@@ -43,7 +43,7 @@ namespace SkonDeck
         /// <summary>버튼판이 차지하는 자리. 그 안의 창은 건드리지 않는다.</summary>
         private static Native.RECT? DeckArea(DeckConfig? cfg)
         {
-            var edge = Monitors.Pick(Monitors.All(), cfg?.Display.Monitor);
+            var edge = Monitors.Pick(Monitors.All(), cfg?.Display);
             if (edge == null) return null;
             return (cfg?.Display ?? new DisplayConfig()).AreaOf(edge.Bounds);
         }
@@ -301,7 +301,7 @@ namespace SkonDeck
         public static async Task<string> RestoreAsync(DeckConfig? cfg, WindowLayout layout, bool launchMissing)
         {
             var mons = Monitors.All();
-            var edge = cfg?.Display.IsHalf == true ? null : Monitors.Pick(mons, cfg?.Display.Monitor);
+            var edge = cfg?.Display.IsHalf == true ? null : Monitors.Pick(mons, cfg?.Display);
             var open = List(cfg);
             var used = new HashSet<IntPtr>();
             int placed = 0, skippedMonitor = 0, missing = 0, denied = 0, launched = 0;

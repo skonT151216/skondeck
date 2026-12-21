@@ -127,6 +127,8 @@ namespace SkonDeck
     {
         /// <summary>"auto", 모니터 순번("2"), 또는 장치 이름("\\.\DISPLAY2").</summary>
         public string Monitor { get; set; } = "auto";
+        /// <summary>고른 모니터를 다시 알아보는 표시(장치 이름|크기|위치). 비어 있으면 처음 제자리에 뜰 때 채운다.</summary>
+        public string MonitorKey { get; set; } = "";
         public bool Topmost { get; set; } = true;
         /// <summary>그 화면에서 쓸 부분: "full"(전체), "bottom"(아래쪽에 붙이기), "top"(위쪽에 붙이기).</summary>
         public string Area { get; set; } = "full";

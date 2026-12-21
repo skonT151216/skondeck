@@ -70,6 +70,11 @@ namespace SkonDeck
         private bool _schedLoaded;
         private string? _schedError;
         private bool _schedBusy;
+        // 화면이 꺼졌다 켜진 뒤 등, 덱이 제자리에서 벗어났는지 가끔 확인한다
+        private readonly DispatcherTimer _placeTimer = new() { Interval = TimeSpan.FromSeconds(15) };
+        private Native.RECT _placedRect;
+        private string _placedKey = "";
+        private int _moveTries;
         private readonly DispatcherTimer _schedTimer = new() { Interval = TimeSpan.FromMinutes(15) };
         private UsageSnapshot? _claudeOAuthSnap;
         private string? _claudeOAuthError;
@@ -98,6 +103,8 @@ namespace SkonDeck
             ActionRunner.CurrentConfig = () => _config;
             ActionRunner.PersistConfig = cfg => { ConfigStore.Save(cfg); ReloadConfig(false); };
             _clockTimer.Tick += (_, _) => UpdateClock();
+            _placeTimer.Tick += (_, _) => CheckPlacement();
+            _placeTimer.Start();
             _reloadTimer.Tick += (_, _) => { _reloadTimer.Stop(); ReloadConfig(true); };
 
             SourceInitialized += OnSourceInitialized;
@@ -365,7 +372,14 @@ namespace SkonDeck
                 }
 
                 case Native.WM_DISPLAYCHANGE:
-                    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => RepositionLater(TimeSpan.FromSeconds(1))));
+                case 0x0218: // WM_POWERBROADCAST: 절전에서 깨어남
+                    // 모니터가 하나씩 차례로 켜지므로 몇 번 나눠서 다시 맞춘다
+                    Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+                    {
+                        RepositionLater(TimeSpan.FromSeconds(1));
+                        RepositionLater(TimeSpan.FromSeconds(4));
+                        RepositionLater(TimeSpan.FromSeconds(10));
+                    }));
                     break;
 
                 case Native.WM_DPICHANGED:
@@ -521,7 +535,7 @@ namespace SkonDeck
         {
             if (_hwnd == IntPtr.Zero) return;
             var all = Monitors.All();
-            var target = Monitors.Pick(all, _config?.Display.Monitor);
+            var target = Monitors.Pick(all, _config?.Display);
             IntPtr z = (_config?.Display.Topmost ?? true) ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST;
 
             if (target != null)
@@ -531,6 +545,9 @@ namespace SkonDeck
                 if (disp.IsHalf) r = ReserveAppBar(r, disp.Area == "top"); // 그 자리를 비워 두게 해서 다른 창이 최대화해도 덮지 않게
                 else RemoveAppBar();
                 Native.SetWindowPos(_hwnd, z, r.Left, r.Top, r.Width, r.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+                _placedRect = r;
+                _placedKey = target.Key;
+                RememberMonitor(target);
                 string part = _config?.Display.IsHalf == true ? (_config.Display.Area == "top" ? " 위쪽" : " 아래쪽") + $" {_config.Display.HeightPercent}%" : "";
                 _status.Text = "";
                 _status.Visibility = Visibility.Collapsed; // 잘 뜨면 자리를 아끼려고 감춘다(위치는 기록에 남김)
@@ -552,6 +569,36 @@ namespace SkonDeck
                 string list = string.Join(", ", all.ConvertAll(m => $"{m.Index}번 {m.Bounds.Width}x{m.Bounds.Height}"));
                 _status.Text = $"엣지 화면을 찾지 못해 작은 창으로 띄웠어요. 연결된 화면: {list}. 엣지가 연결돼 있다면 '편집'에서 엣지 화면 번호를 골라 주세요(화면 복제가 아니라 '확장'으로 연결해야 해요).";
                 Log.Write("엣지 화면을 못 찾음. 모니터 목록: " + string.Join(" / ", all));
+                _placedKey = "";
+            }
+        }
+
+        /// <summary>예전 설정(번호만 있음)이면 지금 맞춘 모니터의 표시를 한 번 적어 둔다. 그다음부터는 순번이 바뀌어도 이 모니터를 찾는다.</summary>
+        private void RememberMonitor(MonitorInfo target)
+        {
+            var d = _config?.Display;
+            if (_config == null || d == null || !string.IsNullOrWhiteSpace(d.MonitorKey)) return;
+            if (string.Equals(d.Monitor?.Trim(), "auto", StringComparison.OrdinalIgnoreCase)) return;
+            d.MonitorKey = target.Key;
+            try { ConfigStore.Save(_config); Log.Write("덱 모니터 표시 저장: " + target.Key); } catch { }
+        }
+
+        /// <summary>고른 모니터가 바뀌었거나(켜지는 순서·연결 변화) 덱 창이 밀려났으면 다시 제자리로.</summary>
+        private void CheckPlacement()
+        {
+            if (_hwnd == IntPtr.Zero) return;
+            var target = Monitors.Pick(Monitors.All(), _config?.Display);
+            string key = target?.Key ?? "";
+            Native.GetWindowRect(_hwnd, out var now);
+            bool moved = target != null && (Math.Abs(now.Left - _placedRect.Left) > 2 || Math.Abs(now.Top - _placedRect.Top) > 2
+                || Math.Abs(now.Width - _placedRect.Width) > 2 || Math.Abs(now.Height - _placedRect.Height) > 2);
+            if (key != _placedKey) _moveTries = 0;
+            else if (moved && ++_moveTries > 3) return; // 맞춰도 계속 어긋나면 더 건드리지 않는다(깜빡임 방지)
+            else if (!moved) _moveTries = 0;
+            if (key != _placedKey || moved)
+            {
+                Log.Write($"덱 위치 다시 맞춤 (모니터 {(key != _placedKey ? "바뀜" : "같음")}, 창 {(moved ? "밀려남" : "그대로")})");
+                Reposition();
             }
         }
 
