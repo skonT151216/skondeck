@@ -54,6 +54,9 @@ namespace SkonDeck
         private readonly DispatcherTimer _claudeTimer = new() { Interval = TimeSpan.FromSeconds(15) };
         private readonly DispatcherTimer _codexTimer = new() { Interval = TimeSpan.FromMinutes(5) };
         private const double DesignWidth = 2560, DesignHeight = 720;
+        private readonly StackPanel _leftStack = new() { Width = 480 };
+        private readonly StackPanel _rightStack = new() { Width = 520 };
+        private double _textScale = 1.0;
         private readonly Border _leftCal = new();
         private readonly BellView _bell = new();
         private readonly SystemCard _sysCard = new();
@@ -142,11 +145,9 @@ namespace SkonDeck
             _clock.FontSize = 76; _clock.FontWeight = FontWeights.Bold; _clock.Foreground = TextMain; _clock.HorizontalAlignment = HorizontalAlignment.Center;
             _date.FontSize = 26; _date.Foreground = TextQuiet; _date.Margin = new Thickness(0, 4, 0, 0); _date.HorizontalAlignment = HorizontalAlignment.Center;
             _leftCal.Margin = new Thickness(0, 24, 0, 0);
-            var left = Panel(new Viewbox
-            {
-                StretchDirection = StretchDirection.DownOnly, Margin = new Thickness(16),
-                Child = new StackPanel { Width = 480, Children = { _clock, _date, _bell.Root, _leftCal } },
-            });
+            foreach (var el in new UIElement[] { _clock, _date, _bell.Root, _leftCal }) _leftStack.Children.Add(el);
+            // 글씨 크기 설정에 따라 내용 폭을 줄이면 Viewbox가 그만큼 크게 보여 준다(칸 높이를 넘으면 맞춰 줄임)
+            var left = Panel(new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both, Margin = new Thickness(16), Child = _leftStack });
             Grid.SetColumn(left, 0);
             _root.Children.Add(left);
 
@@ -180,11 +181,8 @@ namespace SkonDeck
             _status.FontSize = 15; _status.Foreground = TextQuiet; _status.TextWrapping = TextWrapping.Wrap; _status.Margin = new Thickness(0, 4, 0, 0);
             _toast.FontSize = 18; _toast.Foreground = Hex("#FFC970"); _toast.TextWrapping = TextWrapping.Wrap; _toast.Margin = new Thickness(0, 12, 0, 0);
             _rightCal.Margin = new Thickness(0, 16, 0, 0);
-            var right = Panel(new Viewbox
-            {
-                StretchDirection = StretchDirection.DownOnly, Margin = new Thickness(24, 20, 24, 20),
-                Child = new StackPanel { Width = 520, Children = { title, _status, _rightCal, _sysCard.Root, _codexCard.Root, _claudeCard.Root, _toast } },
-            });
+            foreach (var el in new UIElement[] { title, _status, _rightCal, _sysCard.Root, _codexCard.Root, _claudeCard.Root, _toast }) _rightStack.Children.Add(el);
+            var right = Panel(new Viewbox { Stretch = Stretch.Uniform, StretchDirection = StretchDirection.Both, Margin = new Thickness(24, 20, 24, 20), Child = _rightStack });
             Grid.SetColumn(right, 2);
             _root.Children.Add(right);
 
@@ -270,7 +268,7 @@ namespace SkonDeck
             ImageSource? icon = IconLoader.Load(b);
             if (icon != null)
             {
-                stack.Children.Add(new Image { Source = icon, Width = 72, Height = 72, Margin = new Thickness(0, 0, 0, 10) });
+                stack.Children.Add(new Image { Source = icon, Width = 72 * _textScale, Height = 72 * _textScale, Margin = new Thickness(0, 0, 0, 10) });
             }
             else
             {
@@ -286,14 +284,14 @@ namespace SkonDeck
                     : "\uE8A7";
                 stack.Children.Add(new TextBlock
                 {
-                    Text = glyph, FontFamily = GlyphFont, FontSize = 58, Foreground = TextMain,
+                    Text = glyph, FontFamily = GlyphFont, FontSize = 58 * _textScale, Foreground = TextMain,
                     HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 10),
                 });
             }
 
             stack.Children.Add(new TextBlock
             {
-                Text = b.Label, FontSize = 24, FontWeight = FontWeights.SemiBold, Foreground = TextMain,
+                Text = b.Label, FontSize = 24 * _textScale, FontWeight = FontWeights.SemiBold, Foreground = TextMain,
                 HorizontalAlignment = HorizontalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
             });
 
@@ -534,7 +532,9 @@ namespace SkonDeck
                 else RemoveAppBar();
                 Native.SetWindowPos(_hwnd, z, r.Left, r.Top, r.Width, r.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
                 string part = _config?.Display.IsHalf == true ? (_config.Display.Area == "top" ? " 위쪽" : " 아래쪽") + $" {_config.Display.HeightPercent}%" : "";
-                _status.Text = $"덱 화면: {target.Index}번 모니터 {target.Bounds.Width}x{target.Bounds.Height}{part} ({r.Width}x{r.Height})";
+                _status.Text = "";
+                _status.Visibility = Visibility.Collapsed; // 잘 뜨면 자리를 아끼려고 감춘다(위치는 기록에 남김)
+                Log.Write($"덱 화면: {target.Index}번 모니터 {target.Bounds.Width}x{target.Bounds.Height}{part} ({r.Width}x{r.Height})");
                 Log.Write("엣지 화면 위치 맞춤: " + target);
             }
             else
@@ -548,10 +548,22 @@ namespace SkonDeck
                     int w = Math.Min(1280, r.Width), h = Math.Min(360, r.Height);
                     Native.SetWindowPos(_hwnd, z, r.Left + 40, r.Bottom - h - 80, w, h, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
                 }
+                _status.Visibility = Visibility.Visible;
                 string list = string.Join(", ", all.ConvertAll(m => $"{m.Index}번 {m.Bounds.Width}x{m.Bounds.Height}"));
                 _status.Text = $"엣지 화면을 찾지 못해 작은 창으로 띄웠어요. 연결된 화면: {list}. 엣지가 연결돼 있다면 '편집'에서 엣지 화면 번호를 골라 주세요(화면 복제가 아니라 '확장'으로 연결해야 해요).";
                 Log.Write("엣지 화면을 못 찾음. 모니터 목록: " + string.Join(" / ", all));
             }
+        }
+
+        /// <summary>글씨 크기(%): 양쪽 칸의 내용 폭을 줄여 크게 보이게 하고, 양쪽 칸을 조금 넓히고, 버튼 글씨·아이콘을 키운다.</summary>
+        private void ApplyTextScale(int percent)
+        {
+            _textScale = Math.Clamp(percent, 80, 160) / 100.0;
+            _leftStack.Width = 480 / _textScale;
+            _rightStack.Width = 520 / _textScale;
+            double side = Math.Min(_textScale, 1.35);
+            _root.ColumnDefinitions[0].Width = new GridLength(560 * side, GridUnitType.Star);
+            _root.ColumnDefinitions[2].Width = new GridLength(600 * side, GridUnitType.Star);
         }
 
         // ───────────── 화면 절반에 띄울 때: 앱바로 자리를 비워 두기 ─────────────
@@ -621,6 +633,7 @@ namespace SkonDeck
 
             _config = cfg;
             _profile = cfg.Profiles.Find(p => p.Name == cfg.ActiveProfile) ?? cfg.Profiles[0];
+            ApplyTextScale(cfg.Display.TextScale);
             BuildPage();
             Reposition();
             _codexTimer.Interval = TimeSpan.FromMinutes(Math.Max(2, cfg.Usage.CodexRefreshMinutes));

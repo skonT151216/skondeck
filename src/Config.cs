@@ -134,6 +134,8 @@ namespace SkonDeck
         public int HeightPercent { get; set; } = 50;
         /// <summary>위·아래에 붙일 때 너비(화면 너비의 %, 30~100). 100보다 작으면 가운데에 놓는다.</summary>
         public int WidthPercent { get; set; } = 100;
+        /// <summary>글씨 크기(%, 80~160). 양쪽 칸 글씨와 버튼 이름·아이콘이 함께 커진다.</summary>
+        public int TextScale { get; set; } = 100;
 
         /// <summary>버튼판이 차지하는 자리(실제 픽셀).</summary>
         internal Native.RECT AreaOf(Native.RECT bounds)

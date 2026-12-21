@@ -269,6 +269,16 @@ namespace SkonDeck
                 })));
                 _props.Children.Add(sizePanel);
                 _props.Children.Add(sizeInfo);
+                {
+                    var val = new TextBlock { FontSize = 17, Foreground = Text, Width = 60, VerticalAlignment = VerticalAlignment.Center, Text = $"{_cfg.Display.TextScale}%" };
+                    var slider = new Slider { Minimum = 80, Maximum = 160, Value = Math.Clamp(_cfg.Display.TextScale, 80, 160), TickFrequency = 5, IsSnapToTickEnabled = true, Width = 260, VerticalAlignment = VerticalAlignment.Center };
+                    slider.ValueChanged += (_, e) => { _cfg.Display.TextScale = (int)e.NewValue; val.Text = $"{(int)e.NewValue}%"; Dirty(); };
+                    var row = new StackPanel { Orientation = Orientation.Horizontal };
+                    row.Children.Add(slider);
+                    row.Children.Add(val);
+                    _props.Children.Add(Field("글씨 크기(양쪽 칸 글씨와 버튼 이름)", row));
+                    _props.Children.Add(Note("크게 하면 양쪽 칸이 조금 넓어지고 글씨가 커져요. 칸 높이를 넘을 만큼은 커지지 않아요. 저장하면 바로 보여요."));
+                }
                 ShowSize();
                 _props.Children.Add(Note("보통은 '자동'과 '화면 전체'면 돼요(제논 엣지처럼 가로로 긴 화면을 찾아요). 보통 화면의 일부에 띄우려면 그 화면 번호와 '아래쪽에 붙이기'(또는 위쪽)를 고르고 높이·너비를 정해 저장해 주세요. 버튼판은 그 크기에 맞춰 늘어나고, 다른 창을 최대화하면 나머지 자리에만 꽉 차요."));
 
