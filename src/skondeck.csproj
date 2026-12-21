@@ -10,7 +10,7 @@
     <RootNamespace>SkonDeck</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>0.8.7</Version>
+    <Version>0.8.8</Version>
     <Product>skondeck</Product>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>true</SelfContained>

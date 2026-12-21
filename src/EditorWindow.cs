@@ -461,6 +461,17 @@ namespace SkonDeck
                         if (string.IsNullOrWhiteSpace(b.Label) || b.Label == "새 버튼") { b.Label = NiceName(f); BuildProps(); }
                         BuildGrid();
                     }));
+                    _props.Children.Add(Btn("설치된 프로그램에서 고르기", Accent, (_, _) =>
+                    {
+                        var app = PickInstalledApp();
+                        if (app == null) return;
+                        a.Target = app.Exe ?? app.Shortcut;
+                        a.Args = app.Exe != null ? app.Args : null;
+                        if (string.IsNullOrWhiteSpace(b.Label) || b.Label == "새 버튼") b.Label = app.Name;
+                        Dirty();
+                        BuildProps();
+                        BuildGrid();
+                    }));
                     _props.Children.Add(Field("실행 옵션(없으면 비워 두기)", Input(a.Args ?? "", v => { a.Args = string.IsNullOrWhiteSpace(v) ? null : v; Dirty(); })));
                     break;
             }
@@ -580,11 +591,21 @@ namespace SkonDeck
                         box = Input(st.Target ?? "", v => { st.Target = v; Dirty(); });
                         box.Margin = new Thickness(0, 8, 0, 0);
                         card.Children.Add(box);
-                        card.Children.Add(Row(Btn("찾아보기", Cell, (_, _) =>
-                        {
-                            var f = PickFile("프로그램 (*.exe;*.lnk)|*.exe;*.lnk|모든 파일|*.*");
-                            if (f != null) box.Text = f;
-                        })));
+                        card.Children.Add(Row(
+                            Btn("설치된 프로그램", Accent, (_, _) =>
+                            {
+                                var app = PickInstalledApp();
+                                if (app == null) return;
+                                st.Target = app.Exe ?? app.Shortcut;
+                                st.Args = app.Exe != null ? app.Args : null;
+                                Dirty();
+                                BuildProps();
+                            }),
+                            Btn("찾아보기", Cell, (_, _) =>
+                            {
+                                var f = PickFile("프로그램 (*.exe;*.lnk)|*.exe;*.lnk|모든 파일|*.*");
+                                if (f != null) box.Text = f;
+                            })));
                         break;
                 }
                 var tools = new List<UIElement>();
@@ -837,6 +858,87 @@ namespace SkonDeck
             if (!_dirty) return;
             var r = MessageBox.Show(this, "저장하지 않은 변경이 있어요. 저장할까요?", "skondeck", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
             if (r == MessageBoxResult.Cancel || (r == MessageBoxResult.Yes && !Save())) e.Cancel = true;
+        }
+
+        // ───────────── 설치된 프로그램 고르기 ─────────────
+
+        /// <summary>시작 메뉴·바탕 화면의 프로그램 목록을 띄워 하나를 고른다. 검색 칸에 글자를 넣으면 걸러진다.</summary>
+        private InstalledApps.App? PickInstalledApp()
+        {
+            List<InstalledApps.App> apps;
+            var old = Mouse.OverrideCursor;
+            Mouse.OverrideCursor = Cursors.Wait;
+            try { apps = InstalledApps.List(); }
+            finally { Mouse.OverrideCursor = old; }
+
+            InstalledApps.App? chosen = null;
+            var dlg = new Window
+            {
+                Title = "설치된 프로그램에서 고르기", Owner = this, Width = 620, Height = 720,
+                WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Bg, ResizeMode = ResizeMode.CanResize,
+            };
+            var search = new TextBox
+            {
+                FontSize = 18, Padding = new Thickness(10, 8, 10, 8), Margin = new Thickness(0, 0, 0, 10),
+                Background = Cell, Foreground = Text, BorderBrush = Stroke, CaretBrush = Text,
+            };
+            var list = new ListBox
+            {
+                Background = Panel, BorderBrush = Stroke, Foreground = Text, FontSize = 18,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            };
+            ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+            var hint = new TextBlock { FontSize = 15, Foreground = Quiet, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 10) };
+
+            void Fill()
+            {
+                string q = search.Text.Trim();
+                list.Items.Clear();
+                foreach (var app in apps)
+                {
+                    if (q.Length > 0 && app.Name.IndexOf(q, StringComparison.CurrentCultureIgnoreCase) < 0
+                        && app.Folder.IndexOf(q, StringComparison.CurrentCultureIgnoreCase) < 0) continue;
+                    var row = new StackPanel { Margin = new Thickness(4, 6, 4, 6), Tag = app };
+                    row.Children.Add(new TextBlock { Text = app.Name, FontSize = 18, Foreground = Text, TextTrimming = TextTrimming.CharacterEllipsis });
+                    if (app.Folder.Length > 0)
+                        row.Children.Add(new TextBlock { Text = app.Folder, FontSize = 13, Foreground = Quiet, TextTrimming = TextTrimming.CharacterEllipsis });
+                    list.Items.Add(row);
+                }
+                hint.Text = apps.Count == 0
+                    ? "시작 메뉴에서 프로그램을 찾지 못했어요. '찾아보기'로 직접 골라 주세요."
+                    : $"{list.Items.Count}개. 두 번 누르거나 골라서 '이걸로'를 누르세요. 스토어 앱처럼 목록에 없는 건 '찾아보기'로 골라 주세요.";
+            }
+
+            void Choose()
+            {
+                if (list.SelectedItem is StackPanel { Tag: InstalledApps.App app }) { chosen = app; dlg.Close(); }
+            }
+
+            search.TextChanged += (_, _) => Fill();
+            list.MouseDoubleClick += (_, _) => Choose();
+            list.KeyDown += (_, e) => { if (e.Key == Key.Enter) Choose(); };
+
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+            buttons.Children.Add(Btn("이걸로", Accent, (_, _) => Choose()));
+            buttons.Children.Add(Btn("닫기", Cell, (_, _) => dlg.Close()));
+
+            var root = new DockPanel { Margin = new Thickness(18) };
+            var top = new StackPanel();
+            top.Children.Add(new TextBlock { Text = "검색", FontSize = 15, Foreground = Quiet, Margin = new Thickness(0, 0, 0, 4) });
+            top.Children.Add(search);
+            DockPanel.SetDock(top, Dock.Top);
+            var bottom = new StackPanel();
+            bottom.Children.Add(hint);
+            bottom.Children.Add(buttons);
+            DockPanel.SetDock(bottom, Dock.Bottom);
+            root.Children.Add(top);
+            root.Children.Add(bottom);
+            root.Children.Add(list);
+            dlg.Content = root;
+            Fill();
+            dlg.Loaded += (_, _) => search.Focus();
+            dlg.ShowDialog();
+            return chosen;
         }
 
         // ───────────── 파일 고르기 ─────────────

@@ -428,6 +428,7 @@ namespace SkonDeck
                 if (string.Equals(a.Type, "launch", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(a.Target))
                 {
                     string? exe = ExeResolver.Resolve(a.Target);
+                    if (exe != null && exe.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) exe = ShellLink.Read(exe).Exe;
                     return exe == null ? null : FromExe(exe);
                 }
                 if (string.Equals(a.Type, "openUrl", StringComparison.OrdinalIgnoreCase)
