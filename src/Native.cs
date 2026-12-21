@@ -69,6 +69,12 @@ namespace SkonDeck
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT { public int X, Y; }
+
+        [DllImport("user32.dll")]
+        public static extern bool GetCursorPos(out POINT p);
+
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool GetPointerType(uint pointerId, out uint pointerType);
 

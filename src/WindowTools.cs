@@ -25,7 +25,7 @@ namespace SkonDeck
             var list = new List<MonitorInfo>();
             foreach (var m in all)
             {
-                if (edge != null && m.Device == edge.Device)
+                if (edge != null && m.Device == edge.Device && cfg?.Display.IsFree != true)
                 {
                     // 버튼판이 화면 절반만 쓰면, 나머지 절반은 창 정리에 쓴다
                     if (cfg?.Display.IsHalf != true) continue;
@@ -43,9 +43,11 @@ namespace SkonDeck
         /// <summary>버튼판이 차지하는 자리. 그 안의 창은 건드리지 않는다.</summary>
         private static Native.RECT? DeckArea(DeckConfig? cfg)
         {
+            var disp = cfg?.Display ?? new DisplayConfig();
+            if (disp.IsFree && disp.FreeRect is { Length: 4 }) return disp.AreaOf(default);
             var edge = Monitors.Pick(Monitors.All(), cfg?.Display);
             if (edge == null) return null;
-            return (cfg?.Display ?? new DisplayConfig()).AreaOf(edge.Bounds);
+            return disp.AreaOf(edge.Bounds);
         }
 
         private static bool InRect(Native.RECT r, Native.RECT a)
@@ -335,7 +337,7 @@ namespace SkonDeck
         public static async Task<string> RestoreAsync(DeckConfig? cfg, WindowLayout layout, bool launchMissing)
         {
             var mons = Monitors.All();
-            var edge = cfg?.Display.IsHalf == true ? null : Monitors.Pick(mons, cfg?.Display);
+            var edge = cfg?.Display.IsHalf == true || cfg?.Display.IsFree == true ? null : Monitors.Pick(mons, cfg?.Display);
             var open = List(cfg);
             Log.Write($"배치 불러오기 '{layout.Name}': 저장 {layout.Windows.Count}개, 지금 열린 창 {open.Count}개");
             var used = new HashSet<IntPtr>();

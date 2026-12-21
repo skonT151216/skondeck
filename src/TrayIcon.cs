@@ -18,6 +18,10 @@ namespace SkonDeck
             menu.Items.Add("설정 폴더 열기", null, (_, _) => Open("explorer.exe", Quote(ConfigStore.Dir)));
             menu.Items.Add("설정 다시 불러오기", null, (_, _) => window.Dispatcher.Invoke(() => window.ReloadConfig(true)));
             menu.Items.Add("엣지 화면 다시 찾기", null, (_, _) => window.Dispatcher.Invoke(window.Reposition));
+            var lockItem = new WF.ToolStripMenuItem("덱 위치·크기 잠그기") { CheckOnClick = false };
+            lockItem.Click += (_, _) => window.Dispatcher.Invoke(() => window.SetLocked(!window.IsLocked));
+            menu.Items.Add(lockItem);
+            menu.Opening += (_, _) => lockItem.Checked = window.Dispatcher.Invoke(() => window.IsLocked);
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add("Claude Code 상태줄 연결하기", null, (_, _) => window.Dispatcher.Invoke(() => ConnectClaude(window)));
             menu.Items.Add("사용량 지금 새로 고치기", null, (_, _) => window.Dispatcher.Invoke(async () =>

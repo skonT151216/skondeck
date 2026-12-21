@@ -108,6 +108,10 @@ namespace SkonDeck
             _reloadTimer.Tick += (_, _) => { _reloadTimer.Stop(); ReloadConfig(true); };
 
             SourceInitialized += OnSourceInitialized;
+            PreviewMouseLeftButtonDown += DragDown;
+            PreviewMouseMove += DragMove;
+            PreviewMouseLeftButtonUp += DragUp;
+            LostMouseCapture += (_, _) => { if (_drag != DragKind.None) FinishDrag(); };
             _claudeTimer.Tick += (_, _) => { RefreshClaude(); ShowCodex(); };
             _codexTimer.Tick += async (_, _) => { await RefreshCodexAsync(); await RefreshClaudeOAuthAsync(); };
             _schedTimer.Tick += async (_, _) => await RefreshScheduleAsync();
@@ -541,10 +545,33 @@ namespace SkonDeck
             var target = Monitors.Pick(all, _config?.Display);
             IntPtr z = (_config?.Display.Topmost ?? true) ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST;
 
+            if (_drag != DragKind.None) return; // 마우스로 옮기는 중에는 건드리지 않는다
+            ApplyLockLook();
+            var free = _config?.Display;
+            if (free != null && free.IsFree && free.FreeRect is { Length: 4 })
+            {
+                var fr = free.AreaOf(default);
+                // 그 자리가 지금 연결된 모니터와 충분히 겹칠 때만 쓴다(모니터를 뺐으면 아래 기본 자리로)
+                bool visible = all.Exists(m => Math.Min(fr.Right, m.Bounds.Right) - Math.Max(fr.Left, m.Bounds.Left) >= 150
+                                            && Math.Min(fr.Bottom, m.Bounds.Bottom) - Math.Max(fr.Top, m.Bounds.Top) >= 80);
+                if (visible)
+                {
+                    RemoveAppBar();
+                    Native.SetWindowPos(_hwnd, z, fr.Left, fr.Top, fr.Width, fr.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+                    _placedRect = fr;
+                    _placedKey = target?.Key ?? "";
+                    _status.Text = "";
+                    _status.Visibility = Visibility.Collapsed;
+                    Log.Write($"덱 화면: 마우스로 정한 자리 ({fr.Left},{fr.Top} {fr.Width}x{fr.Height})");
+                    return;
+                }
+                Log.Write("마우스로 정한 자리가 지금 모니터 밖이라 기본 자리에 띄움");
+            }
+
             if (target != null)
             {
                 var disp = _config?.Display ?? new DisplayConfig();
-                var r = disp.AreaOf(target.Bounds);
+                var r = disp.IsFree ? new DisplayConfig { Area = "bottom" }.AreaOf(target.Bounds) : disp.AreaOf(target.Bounds);
                 if (disp.IsHalf) r = ReserveAppBar(r, disp.Area == "top"); // 그 자리를 비워 두게 해서 다른 창이 최대화해도 덮지 않게
                 else RemoveAppBar();
                 Native.SetWindowPos(_hwnd, z, r.Left, r.Top, r.Width, r.Height, Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
@@ -589,7 +616,7 @@ namespace SkonDeck
         /// <summary>고른 모니터가 바뀌었거나(켜지는 순서·연결 변화) 덱 창이 밀려났으면 다시 제자리로.</summary>
         private void CheckPlacement()
         {
-            if (_hwnd == IntPtr.Zero) return;
+            if (_hwnd == IntPtr.Zero || _drag != DragKind.None) return;
             var target = Monitors.Pick(Monitors.All(), _config?.Display);
             string key = target?.Key ?? "";
             Native.GetWindowRect(_hwnd, out var now);
@@ -677,6 +704,122 @@ namespace SkonDeck
             var t = new DispatcherTimer { Interval = delay };
             t.Tick += (_, _) => { t.Stop(); Reposition(); };
             t.Start();
+        }
+
+        // ───────────── 마우스로 옮기기·크기 바꾸기 ─────────────
+        // 잠금을 풀면 테두리(가장자리 12픽셀)를 끌어 크기를, 버튼이 없는 빈 곳을 끌어 위치를 바꾼다.
+        // 놓으면 그 자리를 "마우스로 정한 자리"로 저장한다. 잠그면 다시 움직이지 않는다.
+
+        [Flags]
+        private enum DragKind { None = 0, Left = 1, Right = 2, Top = 4, Bottom = 8, Move = 16 }
+
+        private DragKind _drag = DragKind.None;
+        private Native.POINT _dragFrom;
+        private Native.RECT _dragRect;
+        private const int Edge = 12, MinW = 500, MinH = 160;
+
+        private bool Unlocked => _config?.Display.Locked == false;
+
+        private DragKind ZoneAt(Native.POINT p)
+        {
+            Native.GetWindowRect(_hwnd, out var r);
+            var k = DragKind.None;
+            if (p.X - r.Left < Edge) k |= DragKind.Left; else if (r.Right - p.X <= Edge) k |= DragKind.Right;
+            if (p.Y - r.Top < Edge) k |= DragKind.Top; else if (r.Bottom - p.Y <= Edge) k |= DragKind.Bottom;
+            if (k != DragKind.None) return k;
+            return HitTarget(p.X, p.Y) == null ? DragKind.Move : DragKind.None;
+        }
+
+        private static Cursor? CursorFor(DragKind k) => k switch
+        {
+            DragKind.Left or DragKind.Right => Cursors.SizeWE,
+            DragKind.Top or DragKind.Bottom => Cursors.SizeNS,
+            DragKind.Left | DragKind.Top or DragKind.Right | DragKind.Bottom => Cursors.SizeNWSE,
+            DragKind.Right | DragKind.Top or DragKind.Left | DragKind.Bottom => Cursors.SizeNESW,
+            DragKind.Move => Cursors.SizeAll,
+            _ => null,
+        };
+
+        private void DragDown(object sender, MouseButtonEventArgs e)
+        {
+            if (!Unlocked || _hwnd == IntPtr.Zero) return;
+            Native.GetCursorPos(out var p);
+            var k = ZoneAt(p);
+            if (k == DragKind.None) return; // 버튼 위: 보통처럼 누르기
+            _drag = k;
+            _dragFrom = p;
+            Native.GetWindowRect(_hwnd, out _dragRect);
+            RemoveAppBar(); // 위·아래에 붙여 둔 자리를 풀어야 자유롭게 움직인다
+            CaptureMouse();
+            e.Handled = true;
+        }
+
+        private void DragMove(object sender, MouseEventArgs e)
+        {
+            if (!Unlocked || _hwnd == IntPtr.Zero) { if (Cursor != null) { Cursor = null; ForceCursor = false; } return; }
+            Native.GetCursorPos(out var p);
+            if (_drag == DragKind.None)
+            {
+                Cursor = CursorFor(ZoneAt(p));
+                ForceCursor = Cursor != null;
+                return;
+            }
+            int dx = p.X - _dragFrom.X, dy = p.Y - _dragFrom.Y;
+            var r = _dragRect;
+            if (_drag == DragKind.Move) { r.Left += dx; r.Right += dx; r.Top += dy; r.Bottom += dy; }
+            else
+            {
+                if (_drag.HasFlag(DragKind.Left)) r.Left = Math.Min(r.Left + dx, r.Right - MinW);
+                if (_drag.HasFlag(DragKind.Right)) r.Right = Math.Max(r.Right + dx, r.Left + MinW);
+                if (_drag.HasFlag(DragKind.Top)) r.Top = Math.Min(r.Top + dy, r.Bottom - MinH);
+                if (_drag.HasFlag(DragKind.Bottom)) r.Bottom = Math.Max(r.Bottom + dy, r.Top + MinH);
+            }
+            Native.SetWindowPos(_hwnd, IntPtr.Zero, r.Left, r.Top, r.Width, r.Height, Native.SWP_NOACTIVATE | Native.SWP_NOZORDER);
+            e.Handled = true;
+        }
+
+        private void DragUp(object sender, MouseButtonEventArgs e)
+        {
+            if (_drag == DragKind.None) return;
+            e.Handled = true;
+            ReleaseMouseCapture(); // LostMouseCapture에서 FinishDrag
+            if (_drag != DragKind.None) FinishDrag();
+        }
+
+        private void FinishDrag()
+        {
+            _drag = DragKind.None;
+            Native.GetWindowRect(_hwnd, out var r);
+            if (_config == null) return;
+            var copy = ConfigStore.Clone(_config);
+            copy.Display.Area = "free";
+            copy.Display.FreeRect = new[] { r.Left, r.Top, r.Right, r.Bottom };
+            SaveQuietly(copy);
+            _placedRect = r;
+            Log.Write($"덱 자리 마우스로 바꿈: ({r.Left},{r.Top} {r.Width}x{r.Height})");
+        }
+
+        /// <summary>잠금을 바꾼다(트레이 메뉴·단축 동작). 풀면 테두리를 보여 준다.</summary>
+        public void SetLocked(bool locked)
+        {
+            if (_config == null) return;
+            var copy = ConfigStore.Clone(_config);
+            copy.Display.Locked = locked;
+            SaveQuietly(copy);
+            ApplyLockLook();
+            Toast(locked
+                ? "덱 위치·크기를 잠갔어요."
+                : "잠금을 풀었어요. 테두리를 끌면 크기가, 버튼 없는 빈 곳을 끌면 위치가 바뀌어요. 다 되면 잠가 주세요.");
+        }
+
+        public bool IsLocked => _config?.Display.Locked != false;
+
+        private void ApplyLockLook()
+        {
+            bool open = Unlocked;
+            BorderBrush = open ? new SolidColorBrush(Color.FromRgb(0x4A, 0x9E, 0xFF)) : null;
+            BorderThickness = new Thickness(open ? 3 : 0);
+            if (!open) { Cursor = null; ForceCursor = false; }
         }
 
         // ───────────── 설정 ─────────────

@@ -81,6 +81,7 @@ namespace SkonDeck
         private readonly TextBlock _status = new() { Foreground = B("#FFC970"), FontSize = 16, Margin = new Thickness(16, 8, 16, 12), TextWrapping = TextWrapping.Wrap };
 
         private readonly HashSet<string> _deletedLayouts = new();
+        private bool _areaTouched, _lockTouched;
 
         // 끌어 옮기기
         private Border? _dragSource;
@@ -239,13 +240,20 @@ namespace SkonDeck
                     _cfg.Display.MonitorKey = mons.Find(m => m.Index.ToString() == _cfg.Display.Monitor)?.Key ?? "";
                     Dirty();
                 })));
-                string[] areas = { "화면 전체", "아래쪽에 붙이기", "위쪽에 붙이기" };
-                string curArea = _cfg.Display.Area switch { "bottom" => areas[1], "top" => areas[2], _ => areas[0] };
+                string[] areas = { "화면 전체", "아래쪽에 붙이기", "위쪽에 붙이기", "마우스로 정한 자리" };
+                string curArea = _cfg.Display.Area switch { "bottom" => areas[1], "top" => areas[2], "free" => areas[3], _ => areas[0] };
                 var sizeInfo = new TextBlock { FontSize = 15, Foreground = Quiet, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10) };
                 void ShowSize()
                 {
                     var target = Monitors.Pick(Monitors.All(), _cfg.Display);
                     if (target == null) { sizeInfo.Text = "고른 화면을 지금 찾지 못했어요."; return; }
+                    if (_cfg.Display.IsFree)
+                    {
+                        sizeInfo.Text = _cfg.Display.FreeRect is { Length: 4 } f
+                            ? $"마우스로 정한 자리: {f[2] - f[0]}x{f[3] - f[1]} (위치 {f[0]},{f[1]})"
+                            : "아직 마우스로 정한 자리가 없어요. 잠금을 풀고 덱을 끌어 놓아 주세요.";
+                        return;
+                    }
                     var r = _cfg.Display.AreaOf(target.Bounds);
                     sizeInfo.Text = $"버튼판 크기: {r.Width}x{r.Height} (화면 {target.Bounds.Width}x{target.Bounds.Height})";
                 }
@@ -266,12 +274,15 @@ namespace SkonDeck
                 sizePanel.Visibility = _cfg.Display.IsHalf ? Visibility.Visible : Visibility.Collapsed;
                 _props.Children.Add(Field("그 화면에서 쓸 부분", Combo(areas, curArea, v =>
                 {
-                    _cfg.Display.Area = v == areas[1] ? "bottom" : v == areas[2] ? "top" : "full";
+                    _cfg.Display.Area = v == areas[1] ? "bottom" : v == areas[2] ? "top" : v == areas[3] ? "free" : "full";
+                    _areaTouched = true;
                     sizePanel.Visibility = _cfg.Display.IsHalf ? Visibility.Visible : Visibility.Collapsed;
                     Dirty(); ShowSize();
                 })));
                 _props.Children.Add(sizePanel);
                 _props.Children.Add(sizeInfo);
+                _props.Children.Add(Check("덱 위치·크기 잠그기(풀면 마우스로 옮기고 크기를 바꿔요)", _cfg.Display.Locked, v => { _cfg.Display.Locked = v; _lockTouched = true; Dirty(); }));
+                _props.Children.Add(Note("잠금을 풀면 덱 둘레에 파란 테두리가 생겨요. 테두리를 끌면 크기가, 버튼 없는 빈 곳을 끌면 위치가 바뀌고, 놓은 자리는 '마우스로 정한 자리'로 저장돼요. 다 되면 다시 잠가 주세요(트레이 메뉴에서도 돼요)."));
                 {
                     var val = new TextBlock { FontSize = 17, Foreground = Text, Width = 60, VerticalAlignment = VerticalAlignment.Center, Text = $"{_cfg.Display.TextScale}%" };
                     var slider = new Slider { Minimum = 80, Maximum = 160, Value = Math.Clamp(_cfg.Display.TextScale, 80, 160), TickFrequency = 5, IsSnapToTickEnabled = true, Width = 260, VerticalAlignment = VerticalAlignment.Center };
@@ -842,8 +853,14 @@ namespace SkonDeck
         {
             try
             {
-                // 편집 화면을 연 동안 버튼판에서 새로 저장한 창 배치는 지우지 않고 함께 남긴다
+                // 편집 화면을 연 동안 버튼판에서 새로 저장한 창 배치·마우스로 정한 자리는 지우지 않고 함께 남긴다
                 var disk = ConfigStore.Load(out _);
+                if (disk != null)
+                {
+                    _cfg.Display.FreeRect = disk.Display.FreeRect;
+                    if (!_areaTouched) _cfg.Display.Area = disk.Display.Area;
+                    if (!_lockTouched) _cfg.Display.Locked = disk.Display.Locked;
+                }
                 if (disk != null)
                     foreach (var lay in disk.WindowLayouts)
                     {

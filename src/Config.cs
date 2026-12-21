@@ -138,10 +138,16 @@ namespace SkonDeck
         public int WidthPercent { get; set; } = 100;
         /// <summary>글씨 크기(%, 80~160). 양쪽 칸 글씨와 버튼 이름·아이콘이 함께 커진다.</summary>
         public int TextScale { get; set; } = 100;
+        /// <summary>Area가 "free"일 때 덱 자리(화면 좌표, 실제 픽셀: 왼쪽, 위, 오른쪽, 아래). 마우스로 옮기거나 크기를 바꾸면 채워진다.</summary>
+        public int[]? FreeRect { get; set; }
+        /// <summary>true면 덱을 마우스로 옮기거나 크기를 바꿀 수 없다(실수 방지). 트레이 메뉴·편집 화면에서 푼다.</summary>
+        public bool Locked { get; set; } = true;
 
         /// <summary>버튼판이 차지하는 자리(실제 픽셀).</summary>
         internal Native.RECT AreaOf(Native.RECT bounds)
         {
+            if (IsFree && FreeRect is { Length: 4 } f && f[2] - f[0] >= 200 && f[3] - f[1] >= 100)
+                return new Native.RECT { Left = f[0], Top = f[1], Right = f[2], Bottom = f[3] };
             if (!IsHalf) return bounds;
             var r = bounds;
             int h = (int)Math.Round(bounds.Height * Math.Clamp(HeightPercent, 10, 90) / 100.0);
@@ -153,6 +159,8 @@ namespace SkonDeck
             return r;
         }
 
+        /// <summary>마우스로 정한 자리("free"). 다른 창이 그 자리를 피하지는 않는다.</summary>
+        internal bool IsFree => string.Equals(Area, "free", StringComparison.OrdinalIgnoreCase);
         internal bool IsHalf => string.Equals(Area, "bottom", StringComparison.OrdinalIgnoreCase) || string.Equals(Area, "top", StringComparison.OrdinalIgnoreCase);
     }
 
