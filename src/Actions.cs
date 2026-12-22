@@ -26,6 +26,8 @@ namespace SkonDeck
 
         /// <summary>결과를 버튼판에 잠깐 보여 주는 곳.</summary>
         public static Action<string>? Notify { get; set; }
+        /// <summary>소리·마이크를 바꾼 뒤 버튼 색을 다시 맞추게 알린다.</summary>
+        public static Action? AudioChanged { get; set; }
 
         /// <summary>묶음 실행에 넣을 수 있는 동작.</summary>
         public static readonly string[] StepTypes = { "launch", "openUrl", "openPath" };
@@ -110,6 +112,11 @@ namespace SkonDeck
                         _ = RestoreLayoutAsync(cfg, layout, a.LaunchMissing ?? false);
                         return null;
                     }
+
+                    case "audio":
+                        Notify?.Invoke(Audio.Run(a.Audio));
+                        AudioChanged?.Invoke();
+                        return null;
 
                     case "multi":
                         var steps = (a.Steps ?? new List<ActionConfig>()).FindAll(x =>

@@ -23,6 +23,8 @@ namespace SkonDeck
             menu.Items.Add(lockItem);
             menu.Opening += (_, _) => lockItem.Checked = window.Dispatcher.Invoke(() => window.IsLocked);
             menu.Items.Add("칸 배치를 기본 가로 배치로", null, (_, _) => window.Dispatcher.Invoke(window.ResetWidgets));
+            menu.Items.Add("설정 내보내기…", null, (_, _) => window.Dispatcher.Invoke(window.ExportSettings));
+            menu.Items.Add("설정 가져오기…", null, (_, _) => window.Dispatcher.Invoke(window.ImportSettings));
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add("Claude Code 상태줄 연결하기", null, (_, _) => window.Dispatcher.Invoke(() => ConnectClaude(window)));
             menu.Items.Add("사용량 지금 새로 고치기", null, (_, _) => window.Dispatcher.Invoke(async () =>

@@ -21,6 +21,7 @@ namespace SkonDeck
         /// <summary>덱 안 칸(위젯) 자리. 비어 있으면 기본 가로 배치(왼쪽 시계·달력 | 버튼 | 오른쪽 사용량).
         /// 있으면 덱을 24x24 칸으로 나눈 판에 각 위젯을 놓는다.</summary>
         public List<WidgetPlace>? Widgets { get; set; }
+        public MemoConfig Memo { get; set; } = new();
         public List<ProfileConfig> Profiles { get; set; } = new();
     }
 
@@ -44,6 +45,24 @@ namespace SkonDeck
         public bool Enabled { get; set; } = true;
         /// <summary>요일별 시정표. 한 요일이 여러 시정표에 있으면 앞의 것을 쓴다.</summary>
         public List<BellSet> Sets { get; set; } = BellSet.SchoolDefaults();
+        /// <summary>종에 맞춰 창 배치·페이지를 저절로 바꾸기.</summary>
+        public AutoSwitchConfig AutoSwitch { get; set; } = new();
+    }
+
+    /// <summary>수업이 시작되면 수업용, 쉬는 시간·점심·조회가 되면 업무용 창 배치·페이지로 바꾼다. 비운 칸은 바꾸지 않는다.</summary>
+    public sealed class AutoSwitchConfig
+    {
+        public bool Enabled { get; set; }
+        public string ClassLayout { get; set; } = "";
+        public string ClassPage { get; set; } = "";
+        public string BreakLayout { get; set; } = "";
+        public string BreakPage { get; set; } = "";
+    }
+
+    /// <summary>오늘 메모·할 일 칸.</summary>
+    public sealed class MemoConfig
+    {
+        public bool Enabled { get; set; } = true;
     }
 
     public sealed class BellSet
@@ -170,7 +189,7 @@ namespace SkonDeck
     /// <summary>덱 안 위젯 한 개의 자리. X·Y·W·H는 24칸 판 기준(0~24).</summary>
     public sealed class WidgetPlace
     {
-        /// <summary>clock(시계·날짜·교시), calendar(달력), buttons(버튼판), system(skondeck 제목·시스템 정보), codex, claude</summary>
+        /// <summary>clock(시계·날짜·교시), calendar(달력), buttons(버튼판), system(skondeck 제목·시스템 정보), codex, claude, memo(메모)</summary>
         public string Id { get; set; } = "";
         public int X { get; set; }
         public int Y { get; set; }
@@ -178,7 +197,7 @@ namespace SkonDeck
         public int H { get; set; } = 6;
 
         public const int Grid = 24;
-        public static readonly string[] Ids = { "clock", "calendar", "buttons", "system", "codex", "claude" };
+        public static readonly string[] Ids = { "clock", "calendar", "buttons", "system", "codex", "claude", "memo" };
 
         /// <summary>지금 기본 가로 배치와 같은 자리.</summary>
         public static List<WidgetPlace> Classic() => new()
@@ -186,9 +205,10 @@ namespace SkonDeck
             new() { Id = "clock", X = 0, Y = 0, W = 5, H = 8 },
             new() { Id = "calendar", X = 0, Y = 8, W = 5, H = 16 },
             new() { Id = "buttons", X = 5, Y = 0, W = 13, H = 24 },
-            new() { Id = "system", X = 18, Y = 0, W = 6, H = 8 },
-            new() { Id = "codex", X = 18, Y = 8, W = 6, H = 8 },
-            new() { Id = "claude", X = 18, Y = 16, W = 6, H = 8 },
+            new() { Id = "system", X = 18, Y = 0, W = 6, H = 6 },
+            new() { Id = "codex", X = 18, Y = 6, W = 6, H = 6 },
+            new() { Id = "claude", X = 18, Y = 12, W = 6, H = 6 },
+            new() { Id = "memo", X = 18, Y = 18, W = 6, H = 6 },
         };
 
         /// <summary>세로로 긴 자리에 맞춘 배치: 위에 시계·달력·시스템, 가운데 버튼, 아래 사용량.</summary>
@@ -197,9 +217,10 @@ namespace SkonDeck
             new() { Id = "clock", X = 0, Y = 0, W = 8, H = 8 },
             new() { Id = "calendar", X = 8, Y = 0, W = 8, H = 8 },
             new() { Id = "system", X = 16, Y = 0, W = 8, H = 8 },
-            new() { Id = "buttons", X = 0, Y = 8, W = 24, H = 12 },
-            new() { Id = "codex", X = 0, Y = 20, W = 12, H = 4 },
-            new() { Id = "claude", X = 12, Y = 20, W = 12, H = 4 },
+            new() { Id = "buttons", X = 0, Y = 8, W = 24, H = 10 },
+            new() { Id = "codex", X = 0, Y = 18, W = 8, H = 6 },
+            new() { Id = "claude", X = 8, Y = 18, W = 8, H = 6 },
+            new() { Id = "memo", X = 16, Y = 18, W = 8, H = 6 },
         };
 
         /// <summary>빠진 위젯은 기본 자리로 채우고, 판 밖으로 나간 값은 안으로 맞춘다.</summary>
@@ -279,6 +300,8 @@ namespace SkonDeck
         public string? Layout { get; set; }
         /// <summary>layoutRestore 전용. 안 열린 프로그램을 열어서 배치할지.</summary>
         public bool? LaunchMissing { get; set; }
+        /// <summary>audio 전용. volUp, volDown, mute(스피커 켜고 끄기), micMute(마이크 켜고 끄기).</summary>
+        public string? Audio { get; set; }
     }
 
     internal static class ConfigStore
@@ -336,6 +359,25 @@ namespace SkonDeck
                 return null;
             }
         }
+
+        /// <summary>내보낸 파일 등에서 읽은 글을 설정으로 바꾼다. 잘못되면 null과 이유.</summary>
+        public static DeckConfig? Parse(string text, out string? error)
+        {
+            error = null;
+            try
+            {
+                var cfg = JsonSerializer.Deserialize<DeckConfig>(text, Options);
+                if (cfg == null || cfg.Profiles.Count == 0) { error = "버튼 설정(profiles)이 비어 있어요."; return null; }
+                return cfg;
+            }
+            catch (JsonException ex)
+            {
+                error = $"설정 형식 오류 ({(ex.LineNumber ?? 0) + 1}번째 줄 근처)";
+                return null;
+            }
+        }
+
+        public static string Serialize(DeckConfig cfg) => JsonSerializer.Serialize(cfg, Options);
 
         /// <summary>편집 화면용 복사본을 만든다.</summary>
         public static DeckConfig Clone(DeckConfig cfg) =>

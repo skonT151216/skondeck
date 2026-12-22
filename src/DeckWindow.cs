@@ -115,7 +115,8 @@ namespace SkonDeck
             _claudeTimer.Tick += (_, _) => { RefreshClaude(); ShowCodex(); };
             _codexTimer.Tick += async (_, _) => { await RefreshCodexAsync(); await RefreshClaudeOAuthAsync(); };
             _schedTimer.Tick += async (_, _) => await RefreshScheduleAsync();
-            _sysTimer.Tick += (_, _) => RefreshSystem();
+            _sysTimer.Tick += (_, _) => { RefreshSystem(); RefreshAudioLook(); };
+            ActionRunner.AudioChanged = RefreshAudioLook;
             Loaded += async (_, _) =>
             {
                 UpdateClock(); _clockTimer.Start();
@@ -148,6 +149,173 @@ namespace SkonDeck
         private List<WidgetPlace> _places = new();
 
         private sealed record WidgetTag(string Id);
+
+        // 음소거 버튼(스피커·마이크): 꺼져 있으면 빨갛게 보인다
+        private readonly List<(Border Button, Brush Normal, bool Mic)> _audioButtons = new();
+        private static readonly Brush MutedBg = new SolidColorBrush(Color.FromRgb(0x9E, 0x3B, 0x3E));
+
+        private void RefreshAudioLook()
+        {
+            if (_audioButtons.Count == 0) return;
+            bool? spk = null, mic = null;
+            foreach (var (btn, normal, isMic) in _audioButtons)
+            {
+                bool? muted = isMic ? (mic ??= Audio.IsMuted(true)) : (spk ??= Audio.IsMuted(false));
+                var bg = muted == true ? MutedBg : normal;
+                btn.Resources["normalBg"] = bg;
+                if (!ReferenceEquals(btn.Background, ButtonPressed)) btn.Background = bg;
+            }
+        }
+
+        // ───────────── 메모 칸 ─────────────
+        private readonly StackPanel _memoRoot = new();
+        private List<MemoItem> _memo = MemoStore.Load();
+
+        private void RefreshMemo()
+        {
+            _memoRoot.Children.Clear();
+            var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            var clean = SmallChip("완료 지우기", "memo:clean");
+            var add = SmallChip("+ 적기", "memo:add");
+            DockPanel.SetDock(clean, Dock.Right); DockPanel.SetDock(add, Dock.Right);
+            add.Margin = new Thickness(8, 0, 0, 0); clean.Margin = new Thickness(8, 0, 0, 0);
+            head.Children.Add(clean);
+            head.Children.Add(add);
+            head.Children.Add(new TextBlock { Text = "메모", FontSize = 22, FontWeight = FontWeights.Bold, Foreground = TextMain, VerticalAlignment = VerticalAlignment.Center });
+            _memoRoot.Children.Add(head);
+            if (_memo.Count == 0)
+                _memoRoot.Children.Add(new TextBlock { Text = "'+ 적기'를 눌러 할 일이나 메모를 적어요. 누르면 완료 표시, ✕는 지우기예요.", FontSize = 16, Foreground = TextQuiet, TextWrapping = TextWrapping.Wrap });
+            for (int i = 0; i < _memo.Count; i++)
+            {
+                var m = _memo[i];
+                var del = new Border { Tag = $"memo:d:{i}", Padding = new Thickness(10, 2, 6, 2), Background = Brushes.Transparent, Cursor = Cursors.Hand,
+                    Child = new TextBlock { Text = "\uE711", FontFamily = GlyphFont, FontSize = 16, Foreground = TextQuiet, VerticalAlignment = VerticalAlignment.Center } };
+                HookMouse(del);
+                DockPanel.SetDock(del, Dock.Right);
+                var check = new TextBlock { Text = m.Done ? "\uE73A" : "\uE739", FontFamily = GlyphFont, FontSize = 18, Foreground = m.Done ? Hex("#6FCF97") : TextQuiet, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+                DockPanel.SetDock(check, Dock.Left);
+                var text = new TextBlock { Text = m.Text, FontSize = 18, Foreground = m.Done ? TextQuiet : TextMain, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+                if (m.Done) text.TextDecorations = TextDecorations.Strikethrough;
+                var row = new Border
+                {
+                    Tag = $"memo:t:{i}", Background = ButtonBg, CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 8, 6, 8),
+                    Margin = new Thickness(0, 0, 0, 6), Cursor = Cursors.Hand,
+                    Child = new DockPanel { Children = { del, check, text } },
+                };
+                row.Resources["normalBg"] = ButtonBg;
+                HookMouse(row);
+                _memoRoot.Children.Add(row);
+            }
+        }
+
+        private Border SmallChip(string text, string tag)
+        {
+            var b = new Border
+            {
+                Background = ButtonBg, CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 4, 12, 4), Tag = tag, Cursor = Cursors.Hand,
+                Child = new TextBlock { Text = text, FontSize = 16, Foreground = TextMain },
+            };
+            b.Resources["normalBg"] = ButtonBg;
+            HookMouse(b);
+            return b;
+        }
+
+        private void MemoAction(string tag)
+        {
+            if (tag == "memo:add") { OpenMemoInput(); return; }
+            if (tag == "memo:clean") { _memo.RemoveAll(m => m.Done); }
+            else if (tag.StartsWith("memo:t:", StringComparison.Ordinal) && int.TryParse(tag[7..], out int ti) && ti < _memo.Count) _memo[ti].Done = !_memo[ti].Done;
+            else if (tag.StartsWith("memo:d:", StringComparison.Ordinal) && int.TryParse(tag[7..], out int di) && di < _memo.Count) _memo.RemoveAt(di);
+            MemoStore.Save(_memo);
+            RefreshMemo();
+        }
+
+        private Window? _memoInput;
+
+        /// <summary>메모를 적는 작은 창. 덱은 포커스를 받지 않으므로 글자 입력은 따로 띄운 창에서 한다(터치 키보드도 여기서 뜬다).</summary>
+        private void OpenMemoInput()
+        {
+            if (_memoInput != null) { _memoInput.Activate(); return; }
+            var box = new TextBox { FontSize = 20, Padding = new Thickness(10, 8, 10, 8), Background = ButtonBg, Foreground = TextMain, CaretBrush = TextMain, BorderBrush = Hex("#3A3F4B") };
+            var w = new Window
+            {
+                Title = "메모 적기", Width = 560, Height = 200, Topmost = true, WindowStyle = WindowStyle.ToolWindow, ResizeMode = ResizeMode.NoResize,
+                Background = Bg, ShowInTaskbar = false, FontFamily = UiFont, WindowStartupLocation = WindowStartupLocation.Manual,
+            };
+            w.Left = Left + Math.Max(0, (ActualWidth - w.Width) / 2);
+            w.Top = Top + Math.Max(0, (ActualHeight - w.Height) / 2);
+            void Add()
+            {
+                string t = box.Text.Trim();
+                if (t.Length > 0)
+                {
+                    _memo.Add(new MemoItem { Text = t.Length > 200 ? t[..200] : t });
+                    MemoStore.Save(_memo);
+                    RefreshMemo();
+                }
+                box.Text = "";
+                box.Focus();
+            }
+            box.KeyDown += (_, e) => { if (e.Key == Key.Enter) { Add(); e.Handled = true; } else if (e.Key == Key.Escape) w.Close(); };
+            Button B(string text, RoutedEventHandler click) { var b = new Button { Content = text, FontSize = 17, MinWidth = 100, MinHeight = 44, Margin = new Thickness(10, 0, 0, 0), Background = ButtonBg, Foreground = TextMain }; b.Click += click; return b; }
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+            buttons.Children.Add(B("적기", (_, _) => Add()));
+            buttons.Children.Add(B("닫기", (_, _) => w.Close()));
+            var root = new StackPanel { Margin = new Thickness(16) };
+            root.Children.Add(new TextBlock { Text = "적고 Enter를 누르면 메모 칸에 들어가요. 여러 개를 이어서 적을 수 있어요.", FontSize = 14, Foreground = TextQuiet, Margin = new Thickness(0, 0, 0, 8) });
+            root.Children.Add(box);
+            root.Children.Add(buttons);
+            w.Content = root;
+            w.Closed += (_, _) => _memoInput = null;
+            _memoInput = w;
+            w.Show();
+            w.Activate();
+            box.Focus();
+        }
+
+        // ───────────── 종에 맞춘 자동 전환 ─────────────
+        private bool _modeInit;
+        private string? _lastMode;
+
+        private void CheckAutoSwitch(DateTime now, string? holiday)
+        {
+            var bell = _config?.Bell;
+            if (bell == null) return;
+            string? mode = Bell.Mode(bell, now, holiday);
+            if (!_modeInit) { _modeInit = true; _lastMode = mode; return; } // 켤 때는 바꾸지 않는다
+            if (mode == _lastMode) return;
+            _lastMode = mode;
+            if (!bell.AutoSwitch.Enabled || mode == null) return;
+            _ = SwitchModeAsync(mode == "class");
+        }
+
+        private async System.Threading.Tasks.Task SwitchModeAsync(bool classTime)
+        {
+            var auto = _config?.Bell.AutoSwitch;
+            if (auto == null || _config == null) return;
+            string page = classTime ? auto.ClassPage : auto.BreakPage;
+            string layoutName = classTime ? auto.ClassLayout : auto.BreakLayout;
+            string what = classTime ? "수업 시작" : "쉬는 시간";
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(page) && _profile?.Pages.Exists(p => p.Id == page) == true)
+            {
+                ShowPage(page);
+                parts.Add($"'{_profile.Pages.Find(p => p.Id == page)!.Name}' 페이지");
+            }
+            if (!string.IsNullOrWhiteSpace(layoutName))
+            {
+                var layout = _config.WindowLayouts.Find(x => x.Name == layoutName);
+                if (layout == null) parts.Add($"'{layoutName}' 배치는 저장된 게 없어요");
+                else
+                {
+                    try { parts.Add(await WindowTools.RestoreAsync(_config, layout, false)); }
+                    catch (Exception ex) { Log.Write("자동 전환 배치 실패: " + ex.GetType().Name); parts.Add("창 배치를 못 바꿨어요"); }
+                }
+            }
+            if (parts.Count > 0) Toast($"{what}: " + string.Join(" · ", parts));
+            Log.Write($"자동 전환({what}): " + string.Join(" / ", parts));
+        }
+
 
         private UIElement BuildLayout()
         {
@@ -272,7 +440,7 @@ namespace SkonDeck
             _scaledStacks.Clear();
             _leftStack.Children.Clear();
             _rightStack.Children.Clear();
-            foreach (var el in new UIElement[] { _leftStack, _rightStack, _clock, _date, _bell.Root, _leftCal, _rightCal, _center, _title, _status, _sysCard.Root, _codexCard.Root, _claudeCard.Root })
+            foreach (var el in new UIElement[] { _leftStack, _rightStack, _clock, _date, _bell.Root, _leftCal, _rightCal, _center, _title, _status, _sysCard.Root, _codexCard.Root, _claudeCard.Root, _memoRoot })
                 Detach(el);
 
             _canvas = cfg?.Widgets is { Count: > 0 };
@@ -319,6 +487,7 @@ namespace SkonDeck
                     "system" => Fit(Stack(520, _title, _status, _sysCard.Root), 20),
                     "codex" => cfg.Usage.Codex ? Fit(Stack(520, _codexCard.Root), 16) : null,
                     "claude" => cfg.Usage.Claude || cfg.Usage.ClaudeOAuth ? Fit(Stack(520, _claudeCard.Root), 16) : null,
+                    "memo" => cfg.Memo.Enabled ? Fit(Stack(520, _memoRoot), 16) : null,
                     _ => null,
                 };
                 if (content == null) continue;
@@ -357,6 +526,7 @@ namespace SkonDeck
 
         private void BuildPage()
         {
+            _audioButtons.Clear();
             _buttonGrid.Children.Clear();
             _buttonGrid.RowDefinitions.Clear();
             _buttonGrid.ColumnDefinitions.Clear();
@@ -440,6 +610,10 @@ namespace SkonDeck
                     : string.Equals(b.Action.Type, "tile", StringComparison.OrdinalIgnoreCase) ? "\uF0E2"
                     : string.Equals(b.Action.Type, "layoutSave", StringComparison.OrdinalIgnoreCase) ? "\uE74E"
                     : string.Equals(b.Action.Type, "layoutRestore", StringComparison.OrdinalIgnoreCase) ? "\uE7A7"
+                    : string.Equals(b.Action.Type, "audio", StringComparison.OrdinalIgnoreCase) ? (b.Action.Audio ?? "").ToLowerInvariant() switch
+                    {
+                        "volup" => "\uE995", "voldown" => "\uE993", "micmute" => "\uE720", _ => "\uE74F",
+                    }
                     : "\uE8A7";
                 stack.Children.Add(new TextBlock
                 {
@@ -467,6 +641,9 @@ namespace SkonDeck
             };
             border.Resources["normalBg"] = normal;
             HookMouse(border);
+            if (string.Equals(b.Action.Type, "audio", StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(b.Action.Audio, "mute", StringComparison.OrdinalIgnoreCase) || string.Equals(b.Action.Audio, "micMute", StringComparison.OrdinalIgnoreCase)))
+                _audioButtons.Add((border, normal, string.Equals(b.Action.Audio, "micMute", StringComparison.OrdinalIgnoreCase)));
             return border;
         }
 
@@ -640,6 +817,7 @@ namespace SkonDeck
                 return;
             }
             if (el.Tag is string lk && lk == "lock") { SetLocked(true); return; }
+            if (el.Tag is string mt && mt.StartsWith("memo:", StringComparison.Ordinal)) { MemoAction(mt); return; }
             if (el.Tag is string e && e == "edit")
             {
                 OpenEditor(true);
@@ -1087,6 +1265,107 @@ namespace SkonDeck
             if (!open) { Cursor = null; ForceCursor = false; }
         }
 
+        // ───────────── 설정 내보내기·가져오기 ─────────────
+
+        /// <summary>버튼·시정표·달력 등 설정과 버튼 그림(icons 폴더)을 zip 하나로 내보낸다. 메모는 넣지 않는다.</summary>
+        public void ExportSettings()
+        {
+            if (_config == null) return;
+            var dlg = new Microsoft.Win32.SaveFileDialog
+            {
+                Title = "skondeck 설정 내보내기", FileName = $"skondeck-설정-{DateTime.Now:yyyyMMdd}.zip",
+                Filter = "skondeck 설정 (*.zip)|*.zip", AddExtension = true,
+            };
+            if (dlg.ShowDialog() != true) return;
+            var copy = ConfigStore.Clone(_config);
+            if (copy.Calendar.IcsUrls.Exists(u => !string.IsNullOrWhiteSpace(u)))
+            {
+                var ans = MessageBox.Show(
+                    "구글 캘린더 비공개 주소도 같이 넣을까요?\n\n이 주소를 가진 사람은 일정을 볼 수 있어요. 내 다른 컴퓨터로만 옮길 때만 '예'를 눌러 주세요.\n'아니요'를 누르면 주소는 빼고 내보내요(가져온 쪽 컴퓨터의 주소는 그대로 남아요).",
+                    "skondeck", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+                if (ans != MessageBoxResult.Yes) copy.Calendar.IcsUrls = new();
+            }
+            try
+            {
+                if (File.Exists(dlg.FileName)) File.Delete(dlg.FileName);
+                using var zip = System.IO.Compression.ZipFile.Open(dlg.FileName, System.IO.Compression.ZipArchiveMode.Create);
+                using (var w = new StreamWriter(zip.CreateEntry("config.json").Open(), new System.Text.UTF8Encoding(false)))
+                    w.Write(ConfigStore.Serialize(copy));
+                string icons = Path.Combine(ConfigStore.Dir, "icons");
+                int n = 0;
+                if (Directory.Exists(icons))
+                    foreach (var f in Directory.GetFiles(icons)) { System.IO.Compression.ZipFileExtensions.CreateEntryFromFile(zip, f, "icons/" + Path.GetFileName(f)); n++; }
+                Toast($"설정을 내보냈어요: {Path.GetFileName(dlg.FileName)}" + (n > 0 ? $" (버튼 그림 {n}개 포함)" : ""));
+                Log.Write("설정 내보냄 (주소 " + (copy.Calendar.IcsUrls.Count > 0 ? "포함" : "뺌") + ")");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("설정 내보내기 실패: " + ex.Message);
+                MessageBox.Show("설정을 내보내지 못했어요: " + ex.Message, "skondeck");
+            }
+        }
+
+        /// <summary>내보낸 zip(또는 config.json)을 가져온다. 지금 설정은 backups 폴더에 남긴다.</summary>
+        public void ImportSettings()
+        {
+            if (_config == null) return;
+            if (_editor != null) { MessageBox.Show("편집 화면을 닫은 뒤 다시 가져와 주세요.", "skondeck"); return; }
+            var dlg = new Microsoft.Win32.OpenFileDialog { Title = "skondeck 설정 가져오기", Filter = "skondeck 설정 (*.zip;*.json)|*.zip;*.json", CheckFileExists = true };
+            if (dlg.ShowDialog() != true) return;
+            try
+            {
+                string? text = null;
+                var iconFiles = new List<(string Name, byte[] Data)>();
+                if (dlg.FileName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) text = File.ReadAllText(dlg.FileName);
+                else
+                {
+                    using var zip = System.IO.Compression.ZipFile.OpenRead(dlg.FileName);
+                    foreach (var en in zip.Entries)
+                    {
+                        if (en.FullName.Equals("config.json", StringComparison.OrdinalIgnoreCase))
+                            using (var r = new StreamReader(en.Open())) text = r.ReadToEnd();
+                        else if (en.FullName.StartsWith("icons/", StringComparison.OrdinalIgnoreCase) && en.Length > 0 && en.Length < 5_000_000)
+                        {
+                            string name = Path.GetFileName(en.FullName); // 폴더 밖으로 나가는 이름은 버린다
+                            string ext = Path.GetExtension(name).ToLowerInvariant();
+                            if (name.Length == 0 || !(ext is ".png" or ".jpg" or ".jpeg" or ".ico" or ".bmp" or ".gif")) continue;
+                            using var ms = new MemoryStream();
+                            using (var st = en.Open()) st.CopyTo(ms);
+                            iconFiles.Add((name, ms.ToArray()));
+                        }
+                    }
+                }
+                if (text == null) { MessageBox.Show("이 파일 안에 config.json이 없어요.", "skondeck"); return; }
+                var cfg = ConfigStore.Parse(text, out string? err);
+                if (cfg == null) { MessageBox.Show("설정을 읽지 못했어요: " + err, "skondeck"); return; }
+
+                var keep = MessageBox.Show(
+                    "이 컴퓨터의 화면 설정(덱을 띄울 모니터·위치·크기·잠금·칸 배치)은 그대로 둘까요?\n\n예: 버튼·시정표·달력·창 배치 같은 나머지만 가져와요(모니터가 다른 컴퓨터면 이쪽을 권해요).\n아니요: 화면 설정까지 가져와요.",
+                    "skondeck", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes);
+                if (keep == MessageBoxResult.Yes)
+                {
+                    cfg.Display = _config.Display;
+                    cfg.Widgets = _config.Widgets;
+                }
+                if (!cfg.Calendar.IcsUrls.Exists(u => !string.IsNullOrWhiteSpace(u))) cfg.Calendar.IcsUrls = _config.Calendar.IcsUrls;
+
+                string icons = Path.Combine(ConfigStore.Dir, "icons");
+                if (iconFiles.Count > 0) Directory.CreateDirectory(icons);
+                foreach (var (name, data) in iconFiles) File.WriteAllBytes(Path.Combine(icons, name), data);
+
+                _quietUntil = DateTime.Now.AddSeconds(3);
+                ConfigStore.Save(cfg); // 저장 전 지금 설정을 backups에 남긴다
+                ReloadConfig(false);
+                Toast("설정을 가져왔어요. 전 설정은 설정 폴더의 backups에 남겨 뒀어요.");
+                Log.Write($"설정 가져옴: 버튼 그림 {iconFiles.Count}개");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("설정 가져오기 실패: " + ex.Message);
+                MessageBox.Show("설정을 가져오지 못했어요: " + ex.Message, "skondeck");
+            }
+        }
+
         // ───────────── 설정 ─────────────
 
         private DateTime _quietUntil = DateTime.MinValue;
@@ -1128,6 +1407,8 @@ namespace SkonDeck
             ShowCodex();
             UpdateBell(DateTime.Now);
             RefreshSystem();
+            RefreshMemo();
+            RefreshAudioLook();
             if (showToast && error == null) Toast("설정을 다시 불러왔어요.");
         }
 
@@ -1362,6 +1643,7 @@ namespace SkonDeck
                 string? holiday = null;
                 if (KoreanHolidays.ForYear(now.Year, _config?.Calendar.ExtraHolidays).TryGetValue(now.Date, out var h)) holiday = h;
                 _bell.Show(Bell.State(bell, now, holiday));
+                CheckAutoSwitch(now, holiday);
             }
             catch (Exception ex)
             {

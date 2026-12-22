@@ -44,6 +44,15 @@ namespace SkonDeck
             ("tile", "창 바둑판 정렬"),
             ("layoutSave", "창 배치 저장"),
             ("layoutRestore", "창 배치 불러오기"),
+            ("audio", "소리·마이크"),
+        };
+
+        private static readonly (string Op, string Name)[] AudioOps =
+        {
+            ("volUp", "소리 크게(5%씩)"),
+            ("volDown", "소리 작게(5%씩)"),
+            ("mute", "소리 켜고 끄기"),
+            ("micMute", "마이크 켜고 끄기"),
         };
 
         private static readonly (string Op, string Name)[] WindowOps =
@@ -363,6 +372,12 @@ namespace SkonDeck
                 }
                 _props.Children.Add(Btn("모니터 번호 보기", Cell, (_, _) => MonitorBadges.Show(_cfg)));
 
+                _props.Children.Add(Heading("메모"));
+                _props.Children.Add(Check("메모 칸 보이기", _cfg.Memo.Enabled, v => { _cfg.Memo.Enabled = v; Dirty(); }));
+                _props.Children.Add(Note("메모 칸은 '칸 배치'가 '세로로 쌓기'나 '직접 배치'일 때 보여요. '+ 적기'를 누르면 작은 창이 떠서 적을 수 있고, 메모를 누르면 완료 표시, ✕는 지우기예요. 메모는 이 컴퓨터에만 남아요."));
+                _props.Children.Add(Heading("설정 옮기기"));
+                _props.Children.Add(Note("집과 학교 컴퓨터를 똑같이 맞출 때 트레이 메뉴의 '설정 내보내기…'로 파일을 만들고, 다른 컴퓨터에서 '설정 가져오기…'로 불러와요. 버튼·시정표·달력·창 배치·버튼 그림이 들어가요."));
+
                 _props.Children.Add(Heading("시스템 정보"));
                 _props.Children.Add(Check("CPU·메모리·네트워크 보이기", _cfg.SystemInfo.Enabled, v => { _cfg.SystemInfo.Enabled = v; Dirty(); }));
                 _props.Children.Add(Note("오른쪽 사용량 칸 위에 2초마다 새로 보여요. 네트워크 막대는 최근 가장 빨랐던 속도를 기준으로 그려요."));
@@ -438,6 +453,15 @@ namespace SkonDeck
                     if (a.Window == "toMonitor") _props.Children.Add(Field("보낼 모니터", MonitorCombo(a.Monitor ?? 1, false, v => { a.Monitor = v; Dirty(); })));
                     _props.Children.Add(Note("버튼을 누르면 지금 쓰고 있는 창을 옮겨요. 배율이 다른 모니터로 가도 같은 비율 자리에 놓여요."));
                     MonitorHelp();
+                    break;
+                }
+                case "audio":
+                {
+                    int ai = Array.FindIndex(AudioOps, o => string.Equals(o.Op, a.Audio, StringComparison.OrdinalIgnoreCase));
+                    if (ai < 0) { ai = 2; a.Audio = AudioOps[2].Op; }
+                    var aNames = Array.ConvertAll(AudioOps, o => o.Name);
+                    _props.Children.Add(Field("할 일", Combo(aNames, aNames[ai], v => { a.Audio = AudioOps[Array.IndexOf(aNames, v)].Op; Dirty(); BuildGrid(); })));
+                    _props.Children.Add(Note("윈도우 기본 스피커·마이크를 바꿔요. 끈 상태면 버튼이 빨갛게 보여요(2초마다 확인). 마이크는 화상 수업용 기본 마이크가 따로 있으면 같이 꺼요."));
                     break;
                 }
                 case "tile":
@@ -656,6 +680,23 @@ namespace SkonDeck
             _props.Children.Add(Heading("교시 타이머(시정표)"));
             _props.Children.Add(Check("교시 타이머 보이기(시계 아래)", bell.Enabled, v => { bell.Enabled = v; Dirty(); }));
             _props.Children.Add(Note("지금 몇 교시인지, 종까지 몇 분 남았는지 보여요. 처음 값은 알려 주신 시정표예요(월·화·금 6교시, 수 5교시, 목 7교시). 바뀌면 여기서 고쳐 주세요. 공휴일과 '더할 휴일'에는 쉬는 날로 보여요."));
+
+            {
+                var auto = bell.AutoSwitch;
+                _props.Children.Add(Check("종에 맞춰 창 배치·페이지 저절로 바꾸기", auto.Enabled, v => { auto.Enabled = v; Dirty(); }));
+                var layNames = new List<string> { "바꾸지 않기" };
+                layNames.AddRange(_cfg.WindowLayouts.Select(x => x.Name));
+                var pageItems = new List<(string Id, string Name)> { ("", "바꾸지 않기") };
+                pageItems.AddRange(_profile.Pages.Select(p => (p.Id, p.Name)));
+                var pageNames = pageItems.Select(x => x.Name).ToArray();
+                string LayCur(string v) => layNames.Contains(v) && v.Length > 0 ? v : layNames[0];
+                string PageCur(string v) => pageItems.FirstOrDefault(x => x.Id == v && v.Length > 0).Name ?? pageNames[0];
+                _props.Children.Add(Field("수업이 시작되면: 창 배치", Combo(layNames.ToArray(), LayCur(auto.ClassLayout), v => { auto.ClassLayout = v == layNames[0] ? "" : v; Dirty(); })));
+                _props.Children.Add(Field("수업이 시작되면: 페이지", Combo(pageNames, PageCur(auto.ClassPage), v => { auto.ClassPage = pageItems[Array.IndexOf(pageNames, v)].Id; Dirty(); })));
+                _props.Children.Add(Field("쉬는 시간·점심·조회가 되면: 창 배치", Combo(layNames.ToArray(), LayCur(auto.BreakLayout), v => { auto.BreakLayout = v == layNames[0] ? "" : v; Dirty(); })));
+                _props.Children.Add(Field("쉬는 시간·점심·조회가 되면: 페이지", Combo(pageNames, PageCur(auto.BreakPage), v => { auto.BreakPage = pageItems[Array.IndexOf(pageNames, v)].Id; Dirty(); })));
+                _props.Children.Add(Note("아래 시정표의 '교시'가 들어간 시간이 수업이에요. 종이 바뀌는 순간에만 바꾸고, 켜 둔 동안 직접 옮긴 창은 다음 종까지 그대로 둬요. 공휴일·수업 없는 날·수업 전후에는 바꾸지 않아요. 창 배치는 먼저 '창 배치 저장' 버튼으로 '수업', '업무'처럼 저장해 두세요."));
+            }
 
             if (bell.Sets.Count > 1)
             {
