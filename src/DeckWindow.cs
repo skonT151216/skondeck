@@ -72,6 +72,8 @@ namespace SkonDeck
         private bool _schedBusy;
         // 화면이 꺼졌다 켜진 뒤 등, 덱이 제자리에서 벗어났는지 가끔 확인한다
         private readonly DispatcherTimer _placeTimer = new() { Interval = TimeSpan.FromSeconds(15) };
+        // 고정한 창이 자리에서 벗어났는지 1초마다 확인한다
+        private readonly DispatcherTimer _pinTimer = new() { Interval = TimeSpan.FromSeconds(1) };
         private Native.RECT _placedRect;
         private string _placedKey = "";
         private int _moveTries;
@@ -117,6 +119,14 @@ namespace SkonDeck
             _schedTimer.Tick += async (_, _) => await RefreshScheduleAsync();
             _sysTimer.Tick += (_, _) => { RefreshSystem(); RefreshAudioLook(); };
             ActionRunner.AudioChanged = RefreshAudioLook;
+            _pinTimer.Tick += (_, _) => WindowTools.EnforcePins(_config);
+            _pinTimer.Start();
+            WindowTools.PinCheckNow = () => Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+                t.Tick += (_, _) => { t.Stop(); WindowTools.EnforcePins(_config); };
+                t.Start();
+            }));
             Loaded += async (_, _) =>
             {
                 UpdateClock(); _clockTimer.Start();
@@ -610,6 +620,7 @@ namespace SkonDeck
                     : string.Equals(b.Action.Type, "tile", StringComparison.OrdinalIgnoreCase) ? "\uF0E2"
                     : string.Equals(b.Action.Type, "layoutSave", StringComparison.OrdinalIgnoreCase) ? "\uE74E"
                     : string.Equals(b.Action.Type, "layoutRestore", StringComparison.OrdinalIgnoreCase) ? "\uE7A7"
+                    : string.Equals(b.Action.Type, "pinWindow", StringComparison.OrdinalIgnoreCase) ? "\uE718"
                     : string.Equals(b.Action.Type, "audio", StringComparison.OrdinalIgnoreCase) ? (b.Action.Audio ?? "").ToLowerInvariant() switch
                     {
                         "volup" => "\uE995", "voldown" => "\uE993", "micmute" => "\uE720", _ => "\uE74F",
@@ -1238,6 +1249,18 @@ namespace SkonDeck
         }
 
         public bool IsLocked => _config?.Display.Locked != false;
+
+        /// <summary>창 고정을 모두 푼다(트레이 메뉴).</summary>
+        public void UnpinAll()
+        {
+            if (_config == null) return;
+            int n = _config.PinnedWindows.Count;
+            var copy = ConfigStore.Clone(_config);
+            copy.PinnedWindows.Clear();
+            SaveQuietly(copy);
+            WindowTools.ClearPins();
+            Toast(n == 0 ? "고정한 창이 없어요." : $"고정한 창 {n}개를 모두 풀었어요.");
+        }
 
         /// <summary>기본 가로 배치로 되돌린다(트레이 메뉴).</summary>
         public void ResetWidgets()

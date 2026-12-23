@@ -113,6 +113,14 @@ namespace SkonDeck
                         return null;
                     }
 
+                    case "pinwindow":
+                    {
+                        var cfg = CurrentConfig?.Invoke();
+                        if (cfg == null || PersistConfig == null) return "설정을 읽지 못해서 창을 고정할 수 없어요.";
+                        Notify?.Invoke(WindowTools.TogglePin(cfg, PersistConfig));
+                        return null;
+                    }
+
                     case "audio":
                         Notify?.Invoke(Audio.Run(a.Audio));
                         AudioChanged?.Invoke();

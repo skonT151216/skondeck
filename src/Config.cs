@@ -22,6 +22,8 @@ namespace SkonDeck
         /// 있으면 덱을 24x24 칸으로 나눈 판에 각 위젯을 놓는다.</summary>
         public List<WidgetPlace>? Widgets { get; set; }
         public MemoConfig Memo { get; set; } = new();
+        /// <summary>자리에 고정한 창들. 옮기거나 크기를 바꿔도 이 자리로 되돌린다(skondeck이 켜져 있는 동안).</summary>
+        public List<SavedWindow> PinnedWindows { get; set; } = new();
         public List<ProfileConfig> Profiles { get; set; } = new();
     }
 
@@ -116,6 +118,8 @@ namespace SkonDeck
     /// <summary>창 하나의 자리(실제 픽셀 좌표)와, 그 창이 있던 모니터.</summary>
     public sealed class SavedWindow
     {
+        /// <summary>고정한 창(pinnedWindows)을 구별하는 짧은 이름. 창 배치에서는 비어 있다.</summary>
+        public string Id { get; set; } = "";
         public string Exe { get; set; } = "";
         public string Class { get; set; } = "";
         public string Title { get; set; } = "";

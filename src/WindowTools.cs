@@ -173,6 +173,7 @@ namespace SkonDeck
         {
             var w = Foreground(cfg);
             if (w == null) return "옮길 창이 없어요. 옮길 창을 한 번 누른 뒤 버튼을 눌러 주세요.";
+            if (IsPinned(w.Handle)) return $"'{Short(w.Title)}' 창은 고정돼 있어요. 고정 버튼을 다시 눌러 푼 뒤 옮겨 주세요.";
             var mons = UserMonitors(cfg);
             Log.Write($"창 보내기({op}, {monitor}): {w.Class} / 모니터 " + string.Join(" / ", mons.Select((m, i) => $"{i + 1}번 {m.Device} 작업영역({m.Work.Left},{m.Work.Top} {m.Work.Width}x{m.Work.Height})")));
             if (mons.Count == 0) return "창을 놓을 모니터가 없어요.";
@@ -243,7 +244,9 @@ namespace SkonDeck
                 targets.Add(mons[monitor - 1]);
             }
 
-            var wins = List(cfg).Where(w => !w.Min).ToList();
+            var all = List(cfg).Where(w => !w.Min).ToList();
+            int pinnedSkip = all.Count(w => IsPinned(w.Handle) && targets.Exists(t => MonitorOf(w.Rect, mons)?.Device == t.Device));
+            var wins = all.Where(w => !IsPinned(w.Handle)).ToList(); // 고정한 창은 정렬에서 뺀다
             Log.Write($"바둑판 정렬({monitor}): 대상 모니터 {string.Join(",", targets.Select(t => t.Device))}, 열린 창 {wins.Count}개");
             int moved = 0, denied = 0;
             foreach (var m in targets)
@@ -258,6 +261,7 @@ namespace SkonDeck
             }
             string msg = moved == 0 ? "정렬할 창이 없어요." : $"창 {moved}개를 바둑판으로 정렬했어요.";
             if (denied > 0) msg += $" {denied}개는 관리자 권한 창이라 옮기지 못했어요.";
+            if (pinnedSkip > 0) msg += $" 고정한 창 {pinnedSkip}개는 그대로 뒀어요.";
             return msg;
         }
 
@@ -341,7 +345,7 @@ namespace SkonDeck
             var open = List(cfg);
             Log.Write($"배치 불러오기 '{layout.Name}': 저장 {layout.Windows.Count}개, 지금 열린 창 {open.Count}개");
             var used = new HashSet<IntPtr>();
-            int placed = 0, skippedMonitor = 0, missing = 0, denied = 0, launched = 0;
+            int placed = 0, skippedMonitor = 0, missing = 0, denied = 0, launched = 0, pinnedSkip = 0;
             var toLaunch = new List<SavedWindow>();
 
             foreach (var sw in layout.Windows)
@@ -351,6 +355,7 @@ namespace SkonDeck
                 var w = Match(sw, open, used);
                 if (w == null) { if (launchMissing) toLaunch.Add(sw); else missing++; continue; }
                 used.Add(w.Handle);
+                if (IsPinned(w.Handle)) { pinnedSkip++; continue; } // 고정한 창은 고정한 자리가 먼저
                 if (Apply(w.Handle, sw, target)) placed++; else denied++;
             }
 
@@ -390,6 +395,7 @@ namespace SkonDeck
             if (skippedMonitor > 0) parts.Add($"지금 없는 모니터에 있던 창 {skippedMonitor}개는 건너뛰었어요.");
             if (missing > 0) parts.Add($"열려 있지 않은 창 {missing}개는 건너뛰었어요.");
             if (denied > 0) parts.Add($"{denied}개는 관리자 권한 창이라 옮기지 못했어요.");
+            if (pinnedSkip > 0) parts.Add($"고정한 창 {pinnedSkip}개는 그대로 뒀어요.");
             return string.Join(" ", parts);
         }
 
@@ -429,6 +435,142 @@ namespace SkonDeck
             if (sw.State == "max") ShowWindow(h, SW_MAXIMIZE);
             else if (sw.State == "min") ShowWindow(h, SW_SHOWMINNOACTIVE);
             return true;
+        }
+
+        // ───────────── 창 고정 ─────────────
+        // 고정한 창은 끌어서 옮기거나 크기를 바꾸거나 최대화해도, 손을 떼면 고정한 자리로 돌아간다.
+        // 창이 닫혔다 다시 열리면(같은 프로그램·종류, 제목이 같거나 그 프로그램 창이 하나뿐이면) 다시 찾아 고정한다.
+
+        private static readonly Dictionary<string, IntPtr> PinHandles = new();
+        private static readonly Dictionary<string, Native.RECT> PinAccepted = new();
+        private static IntPtr _moving;
+        private static WinEventProc? _moveProc;
+        private static IntPtr _moveHook;
+        /// <summary>창 끌기를 마쳤을 때 바로 확인하게 알린다.</summary>
+        public static Action? PinCheckNow { get; set; }
+
+        public static bool IsPinned(IntPtr h) => h != IntPtr.Zero && PinHandles.ContainsValue(h);
+
+        private static void StartMoveTracking()
+        {
+            if (_moveHook != IntPtr.Zero) return;
+            _moveProc = (_, ev, hwnd, idObject, _, _, _) =>
+            {
+                if (idObject != 0) return;
+                if (ev == EVENT_SYSTEM_MOVESIZESTART) _moving = hwnd;
+                else if (ev == EVENT_SYSTEM_MOVESIZEEND) { _moving = IntPtr.Zero; PinCheckNow?.Invoke(); }
+            };
+            _moveHook = SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, IntPtr.Zero, _moveProc, 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+        }
+
+        /// <summary>지금 창을 지금 자리에 고정하거나, 이미 고정돼 있으면 푼다. 결과 문장.</summary>
+        public static string TogglePin(DeckConfig cfg, Action<DeckConfig> persist)
+        {
+            var w = Foreground(cfg);
+            if (w == null) return "고정할 창이 없어요. 고정할 창을 한 번 누른 뒤 버튼을 눌러 주세요.";
+            var copy = ConfigStore.Clone(cfg);
+            string? id = PinHandles.FirstOrDefault(kv => kv.Value == w.Handle).Key;
+            if (id != null)
+            {
+                copy.PinnedWindows.RemoveAll(p => p.Id == id);
+                PinHandles.Remove(id); PinAccepted.Remove(id);
+                persist(copy);
+                Log.Write($"창 고정 풂: {w.Class}");
+                return $"'{Short(w.Title)}' 창 고정을 풀었어요.";
+            }
+            if (w.Min) return "최소화한 창은 고정할 수 없어요.";
+            var mons = Monitors.All();
+            var m = MonitorOf(w.Rect, mons);
+            if (m == null) return "창이 있는 모니터를 찾지 못했어요.";
+            var pin = new SavedWindow
+            {
+                Id = Guid.NewGuid().ToString("N")[..8], Exe = w.Exe, Class = w.Class, Title = w.Title, Monitor = m.Device,
+                MonitorBounds = new[] { m.Bounds.Left, m.Bounds.Top, m.Bounds.Right, m.Bounds.Bottom },
+                Rect = new[] { w.Rect.Left, w.Rect.Top, w.Rect.Right, w.Rect.Bottom },
+                State = w.Max ? "max" : "normal",
+            };
+            copy.PinnedWindows.Add(pin);
+            PinHandles[pin.Id] = w.Handle;
+            persist(copy);
+            StartMoveTracking();
+            Log.Write($"창 고정: {w.Class} ({w.Rect.Left},{w.Rect.Top} {w.Rect.Width}x{w.Rect.Height}) {pin.State}");
+            return w.Max
+                ? $"'{Short(w.Title)}' 창을 이 모니터에 최대화한 채로 고정했어요."
+                : $"'{Short(w.Title)}' 창을 지금 자리에 고정했어요. 옮겨도 이 자리로 돌아와요.";
+        }
+
+        public static void ClearPins()
+        {
+            PinHandles.Clear();
+            PinAccepted.Clear();
+        }
+
+        private static bool Near(Native.RECT a, Native.RECT b) =>
+            Math.Abs(a.Left - b.Left) <= 3 && Math.Abs(a.Top - b.Top) <= 3 && Math.Abs(a.Right - b.Right) <= 3 && Math.Abs(a.Bottom - b.Bottom) <= 3;
+
+        /// <summary>고정한 창이 자리에서 벗어났으면 되돌린다. 1초마다, 그리고 창 끌기를 마쳤을 때 부른다.</summary>
+        public static void EnforcePins(DeckConfig? cfg)
+        {
+            if (cfg == null || cfg.PinnedWindows.Count == 0) { if (PinHandles.Count > 0) ClearPins(); return; }
+            StartMoveTracking();
+            foreach (var key in PinHandles.Keys.ToList())
+                if (!cfg.PinnedWindows.Exists(p => p.Id == key)) { PinHandles.Remove(key); PinAccepted.Remove(key); }
+
+            List<Win>? open = null;
+            var mons = Monitors.All();
+            var used = new HashSet<IntPtr>(PinHandles.Values);
+            foreach (var pin in cfg.PinnedWindows)
+            {
+                try
+                {
+                    IntPtr h = PinHandles.TryGetValue(pin.Id, out var known) && IsWindow(known) ? known : IntPtr.Zero;
+                    if (h == IntPtr.Zero)
+                    {
+                        PinHandles.Remove(pin.Id); PinAccepted.Remove(pin.Id);
+                        open ??= List(cfg);
+                        var cands = open.Where(x => !used.Contains(x.Handle)
+                            && string.Equals(x.Exe, pin.Exe, StringComparison.OrdinalIgnoreCase)
+                            && string.Equals(x.Class, pin.Class, StringComparison.Ordinal)).ToList();
+                        // 같은 프로그램 창이 여럿이면 제목이 같은 창만 고른다(엉뚱한 창을 붙잡지 않게)
+                        var pick = cands.Find(x => x.Title == pin.Title) ?? (cands.Count == 1 ? cands[0] : null);
+                        if (pick == null) continue;
+                        h = pick.Handle;
+                        PinHandles[pin.Id] = h;
+                        used.Add(h);
+                        Log.Write($"고정한 창 다시 찾음: {Path.GetFileName(pin.Exe)}");
+                    }
+                    if (h == _moving || IsIconic(h)) continue; // 끄는 중이거나 최소화한 창은 그대로
+
+                    var target = FindMonitor(pin, mons);
+                    if (target == null) continue; // 그 모니터가 지금 없으면 건드리지 않는다
+                    var b = pin.MonitorBounds;
+                    var from = R(b[0], b[1], b[2], b[3]);
+                    var saved = R(pin.Rect[0], pin.Rect[1], pin.Rect[2], pin.Rect[3]);
+                    bool sameMon = from.Left == target.Bounds.Left && from.Top == target.Bounds.Top && from.Width == target.Bounds.Width && from.Height == target.Bounds.Height;
+                    var dest = sameMon ? saved : Scale(saved, from, target.Bounds);
+
+                    GetWindowRect(h, out var now);
+                    if (pin.State == "max")
+                    {
+                        if (IsZoomed(h) && MonitorOf(now, mons)?.Device == target.Device) continue;
+                        Restore(h);
+                        Place(h, R(target.Work.Left + 40, target.Work.Top + 40, target.Work.Right - 40, target.Work.Bottom - 40));
+                        ShowWindow(h, SW_SHOWMAXIMIZED_NOACTIVATE);
+                        continue;
+                    }
+                    bool zoomed = IsZoomed(h);
+                    if (!zoomed && Near(now, dest)) continue;
+                    if (!zoomed && PinAccepted.TryGetValue(pin.Id, out var acc) && Near(now, acc)) continue; // 더 맞출 수 없던 자리
+                    Restore(h);
+                    Place(h, dest);
+                    GetWindowRect(h, out var after);
+                    PinAccepted[pin.Id] = after;
+                }
+                catch (Exception ex)
+                {
+                    Log.Write("창 고정 확인 오류: " + ex.GetType().Name);
+                }
+            }
         }
 
         // ───────────── 창 옮기기 바탕 ─────────────
@@ -569,6 +711,8 @@ namespace SkonDeck
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
         private delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
         private const uint EVENT_SYSTEM_FOREGROUND = 3;
+        private const uint EVENT_SYSTEM_MOVESIZESTART = 0x000A, EVENT_SYSTEM_MOVESIZEEND = 0x000B;
+        private const int SW_SHOWMAXIMIZED_NOACTIVATE = 3;
         private const uint WINEVENT_OUTOFCONTEXT = 0, WINEVENT_SKIPOWNPROCESS = 2;
         [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr mod, WinEventProc proc, uint pid, uint tid, uint flags);
         [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr h);

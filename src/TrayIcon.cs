@@ -22,6 +22,7 @@ namespace SkonDeck
             lockItem.Click += (_, _) => window.Dispatcher.Invoke(() => window.SetLocked(!window.IsLocked));
             menu.Items.Add(lockItem);
             menu.Opening += (_, _) => lockItem.Checked = window.Dispatcher.Invoke(() => window.IsLocked);
+            menu.Items.Add("창 고정 모두 풀기", null, (_, _) => window.Dispatcher.Invoke(window.UnpinAll));
             menu.Items.Add("칸 배치를 기본 가로 배치로", null, (_, _) => window.Dispatcher.Invoke(window.ResetWidgets));
             menu.Items.Add("설정 내보내기…", null, (_, _) => window.Dispatcher.Invoke(window.ExportSettings));
             menu.Items.Add("설정 가져오기…", null, (_, _) => window.Dispatcher.Invoke(window.ImportSettings));

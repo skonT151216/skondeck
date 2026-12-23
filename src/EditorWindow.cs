@@ -44,6 +44,7 @@ namespace SkonDeck
             ("tile", "창 바둑판 정렬"),
             ("layoutSave", "창 배치 저장"),
             ("layoutRestore", "창 배치 불러오기"),
+            ("pinWindow", "지금 창 고정·풀기"),
             ("audio", "소리·마이크"),
         };
 
@@ -91,6 +92,7 @@ namespace SkonDeck
 
         private readonly HashSet<string> _deletedLayouts = new();
         private bool _areaTouched, _lockTouched, _widgetsTouched;
+        private readonly HashSet<string> _unpinned = new();
 
         // 끌어 옮기기
         private Border? _dragSource;
@@ -372,6 +374,21 @@ namespace SkonDeck
                 }
                 _props.Children.Add(Btn("모니터 번호 보기", Cell, (_, _) => MonitorBadges.Show(_cfg)));
 
+                _props.Children.Add(Heading("고정한 창"));
+                if (_cfg.PinnedWindows.Count == 0)
+                    _props.Children.Add(Note("아직 없어요. 버튼 동작을 '지금 창 고정·풀기'로 정해 누르면 생겨요."));
+                foreach (var pin in _cfg.PinnedWindows.ToList())
+                {
+                    var pn = pin;
+                    var row = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
+                    var del = Btn("풀기", Danger, (_, _) => { _cfg.PinnedWindows.Remove(pn); _unpinned.Add(pn.Id); Dirty(); BuildProps(); });
+                    DockPanel.SetDock(del, Dock.Right);
+                    row.Children.Add(del);
+                    string title = pn.Title.Length > 30 ? pn.Title[..30] + "…" : pn.Title;
+                    row.Children.Add(new TextBlock { Text = $"{title} · {pn.Rect[2] - pn.Rect[0]}x{pn.Rect[3] - pn.Rect[1]}{(pn.State == "max" ? " · 최대화" : "")}", FontSize = 16, Foreground = Text, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
+                    _props.Children.Add(row);
+                }
+
                 _props.Children.Add(Heading("메모"));
                 _props.Children.Add(Check("메모 칸 보이기", _cfg.Memo.Enabled, v => { _cfg.Memo.Enabled = v; Dirty(); }));
                 _props.Children.Add(Note("메모 칸은 '칸 배치'가 '세로로 쌓기'나 '직접 배치'일 때 보여요. '+ 적기'를 누르면 작은 창이 떠서 적을 수 있고, 메모를 누르면 완료 표시, ✕는 지우기예요. 메모는 이 컴퓨터에만 남아요."));
@@ -455,6 +472,10 @@ namespace SkonDeck
                     MonitorHelp();
                     break;
                 }
+                case "pinwindow":
+                    _props.Children.Add(Note("버튼을 누르면 지금 쓰고 있는 창을 그 자리에 고정해요. 고정한 창은 끌어서 옮기거나 크기를 바꿔도 손을 떼면 제자리로 돌아와요. 같은 창에서 다시 누르면 고정이 풀려요."));
+                    _props.Children.Add(Note("먼저 '지금 창 보내기'나 '바둑판 정렬'로 자리를 맞춘 뒤 고정하면 좋아요. 고정한 창은 바둑판 정렬·창 배치 불러오기·종 자동 전환에서 빠져요. 고정은 skondeck이 켜져 있는 동안 지켜지고, 창을 닫았다 다시 열어도 같은 창이면 다시 고정해요."));
+                    break;
                 case "audio":
                 {
                     int ai = Array.FindIndex(AudioOps, o => string.Equals(o.Op, a.Audio, StringComparison.OrdinalIgnoreCase));
@@ -912,6 +933,8 @@ namespace SkonDeck
                     if (!_areaTouched) _cfg.Display.Area = disk.Display.Area;
                     if (!_lockTouched) _cfg.Display.Locked = disk.Display.Locked;
                     if (!_widgetsTouched) _cfg.Widgets = disk.Widgets;
+                    // 고정한 창은 버튼판에서 바뀌므로, 편집 화면에서 푼 것만 빼고 파일 쪽을 따른다
+                    _cfg.PinnedWindows = disk.PinnedWindows.Where(p => !_unpinned.Contains(p.Id)).ToList();
                 }
                 if (disk != null)
                     foreach (var lay in disk.WindowLayouts)
