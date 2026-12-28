@@ -1257,7 +1257,7 @@ namespace SkonDeck
             Log.Write($"덱 자리 마우스로 바꿈: ({r.Left},{r.Top} {r.Width}x{r.Height})");
         }
 
-        /// <summary>잠금을 바꾼다(트레이 메뉴·손잡이 줄의 잠그기). 풀면 테두리와 손잡이 줄을 보여 준다.</summary>
+        /// <summary>잠금을 바꾼다(트레이 메뉴·손잡이 줄의 잠그기·편집 화면). 풀면 테두리와 손잡이 줄을 보여 준다.</summary>
         public void SetLocked(bool locked)
         {
             if (_config == null) return;
@@ -1272,7 +1272,7 @@ namespace SkonDeck
 
         public bool IsLocked => _config?.Display.Locked != false;
 
-        /// <summary>창 고정을 모두 푼다(트레이 메뉴).</summary>
+        /// <summary>창 고정을 모두 푼다(편집 화면 "고정한 창"의 모두 풀기).</summary>
         public void UnpinAll()
         {
             if (_config == null) return;
@@ -1284,7 +1284,7 @@ namespace SkonDeck
             Toast(n == 0 ? "고정한 창이 없어요." : $"고정한 창 {n}개를 모두 풀었어요.");
         }
 
-        /// <summary>기본 가로 배치로 되돌린다(트레이 메뉴).</summary>
+        /// <summary>기본 가로 배치로 되돌린다.</summary>
         public void ResetWidgets()
         {
             if (_config == null) return;
@@ -1351,10 +1351,10 @@ namespace SkonDeck
         }
 
         /// <summary>내보낸 zip(또는 config.json)을 가져온다. 지금 설정은 backups 폴더에 남긴다.</summary>
-        public void ImportSettings()
+        public void ImportSettings(bool fromEditor = false)
         {
             if (_config == null) return;
-            if (_editor != null) { MessageBox.Show("편집 화면을 닫은 뒤 다시 가져와 주세요.", "skondeck"); return; }
+            if (_editor != null && !fromEditor) { MessageBox.Show("편집 화면을 닫은 뒤 다시 가져와 주세요.", "skondeck"); return; }
             var dlg = new Microsoft.Win32.OpenFileDialog { Title = "skondeck 설정 가져오기", Filter = "skondeck 설정 (*.zip;*.json)|*.zip;*.json", CheckFileExists = true };
             if (dlg.ShowDialog() != true) return;
             try
@@ -1400,6 +1400,7 @@ namespace SkonDeck
 
                 _quietUntil = DateTime.Now.AddSeconds(3);
                 ConfigStore.Save(cfg); // 저장 전 지금 설정을 backups에 남긴다
+                _editor?.ForceClose(); // 편집 화면은 옛 설정을 들고 있으니 닫는다
                 ReloadConfig(false);
                 Toast("설정을 가져왔어요. 전 설정은 설정 폴더의 backups에 남겨 뒀어요.");
                 Log.Write($"설정 가져옴: 버튼 그림 {iconFiles.Count}개");

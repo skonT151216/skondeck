@@ -396,13 +396,44 @@ namespace SkonDeck
                     string? err = AutoStart.Set(v);
                     _status.Text = err ?? (v ? "이제 Windows를 켜면 skondeck도 켜져요." : "Windows를 켤 때 skondeck이 켜지지 않게 했어요.");
                 }));
-                _props.Children.Add(Note("트레이 메뉴에서도 켜고 끌 수 있어요. 자동 업데이트 뒤에도 고른 대로 남아요."));
+                _props.Children.Add(Note("작업 표시줄 오른쪽 skondeck 아이콘 메뉴에서도 켜고 끌 수 있어요. 자동 업데이트 뒤에도 고른 대로 남아요."));
+
+                if (_cfg.PinnedWindows.Count > 1)
+                    _props.Children.Add(Btn("모두 풀기", Danger, (_, _) =>
+                    {
+                        foreach (var pn in _cfg.PinnedWindows) _unpinned.Add(pn.Id);
+                        _cfg.PinnedWindows.Clear();
+                        Dirty(); BuildProps();
+                        _status.Text = "저장하면 고정이 모두 풀려요.";
+                    }));
 
                 _props.Children.Add(Heading("메모"));
                 _props.Children.Add(Check("메모 칸 보이기", _cfg.Memo.Enabled, v => { _cfg.Memo.Enabled = v; Dirty(); }));
                 _props.Children.Add(Note("메모 칸은 '칸 배치'가 '세로로 쌓기'나 '직접 배치'일 때 보여요. '+ 적기'를 누르면 작은 창이 떠서 적을 수 있고, 메모를 누르면 완료 표시, ✕는 지우기예요. 메모는 이 컴퓨터에만 남아요."));
-                _props.Children.Add(Heading("설정 옮기기"));
-                _props.Children.Add(Note("집과 학교 컴퓨터를 똑같이 맞출 때 트레이 메뉴의 '설정 내보내기…'로 파일을 만들고, 다른 컴퓨터에서 '설정 가져오기…'로 불러와요. 버튼·시정표·달력·창 배치·버튼 그림이 들어가요."));
+                _props.Children.Add(Heading("관리"));
+                _props.Children.Add(Note("집과 학교 컴퓨터를 똑같이 맞출 때 '설정 내보내기…'로 파일을 만들고, 다른 컴퓨터에서 '설정 가져오기…'로 불러와요. 버튼·시정표·달력·창 배치·버튼 그림이 들어가요."));
+                _props.Children.Add(Row(
+                    Btn("설정 내보내기…", Cell, (_, _) =>
+                    {
+                        if (_dirty)
+                        {
+                            var ans = MessageBox.Show(this, "저장하지 않은 바뀐 점이 있어요. 먼저 저장하고 내보낼까요?\n'아니요'를 누르면 저장된 설정으로 내보내요.", "skondeck", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
+                            if (ans == MessageBoxResult.Cancel) return;
+                            if (ans == MessageBoxResult.Yes && !Save()) return;
+                        }
+                        Deck?.ExportSettings();
+                    }),
+                    Btn("설정 가져오기…", Cell, (_, _) =>
+                    {
+                        if (_dirty && MessageBox.Show(this, "저장하지 않은 바뀐 점은 버려져요. 가져오기를 계속할까요?", "skondeck", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+                        Deck?.ImportSettings(fromEditor: true);
+                    })));
+                _props.Children.Add(Note("가져오면 편집 화면이 닫히고 버튼판에 바로 반영돼요. 전 설정은 설정 폴더의 backups에 남아요."));
+                _props.Children.Add(Row(
+                    Btn("설정 폴더 열기", Cell, (_, _) => TrayIcon.Open("explorer.exe", $"\"{ConfigStore.Dir}\"")),
+                    Btn("기록(로그) 보기", Cell, (_, _) => { if (File.Exists(Log.FilePath)) TrayIcon.Open("notepad.exe", $"\"{Log.FilePath}\""); else _status.Text = "아직 기록이 없어요."; })));
+                _props.Children.Add(Btn("Claude Code 상태줄 연결하기", Cell, (_, _) => { if (Deck != null) TrayIcon.ConnectClaude(Deck); }));
+                _props.Children.Add(Note("상태줄 연결은 터미널의 Claude Code에서 대화할 때마다 Claude 숫자를 받는 공식 방법이에요. 보통은 위쪽 'Claude 비공식 가져오기'만으로 돼요."));
 
                 _props.Children.Add(Heading("시스템 정보"));
                 _props.Children.Add(Check("CPU·메모리·네트워크 보이기", _cfg.SystemInfo.Enabled, v => { _cfg.SystemInfo.Enabled = v; Dirty(); }));
@@ -965,6 +996,15 @@ namespace SkonDeck
                 _status.Text = "저장하지 못했어요: " + ex.Message;
                 return false;
             }
+        }
+
+        private static DeckWindow? Deck => Application.Current.Windows.OfType<DeckWindow>().FirstOrDefault();
+
+        /// <summary>설정을 가져온 뒤처럼, 바뀐 점을 묻지 않고 닫는다.</summary>
+        public void ForceClose()
+        {
+            _dirty = false;
+            Close();
         }
 
         private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)

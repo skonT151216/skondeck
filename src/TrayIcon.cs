@@ -12,16 +12,13 @@ namespace SkonDeck
 
         public TrayIcon(DeckWindow window)
         {
+            // 자주 쓰는 것만 둔다. 설정 내보내기·가져오기, 설정 폴더, 기록, 상태줄 연결 등은 편집 화면 "관리" 칸에 있다.
             var menu = new WF.ContextMenuStrip();
             menu.Items.Add("편집하기", null, (_, _) => window.Dispatcher.Invoke(() => window.OpenEditor(false)));
-            menu.Items.Add("설정 파일 열기", null, (_, _) => Open("notepad.exe", Quote(ConfigStore.FilePath)));
-            menu.Items.Add("설정 폴더 열기", null, (_, _) => Open("explorer.exe", Quote(ConfigStore.Dir)));
-            menu.Items.Add("설정 다시 불러오기", null, (_, _) => window.Dispatcher.Invoke(() => window.ReloadConfig(true)));
             menu.Items.Add("엣지 화면 다시 찾기", null, (_, _) => window.Dispatcher.Invoke(window.Reposition));
-            var lockItem = new WF.ToolStripMenuItem("덱·칸 자리 잠그기") { CheckOnClick = false };
+            var lockItem = new WF.ToolStripMenuItem("덱·칸 자리 잠그기");
             lockItem.Click += (_, _) => window.Dispatcher.Invoke(() => window.SetLocked(!window.IsLocked));
             menu.Items.Add(lockItem);
-            menu.Opening += (_, _) => lockItem.Checked = window.Dispatcher.Invoke(() => window.IsLocked);
             var startItem = new WF.ToolStripMenuItem("Windows를 켤 때 skondeck 켜기");
             startItem.Click += (_, _) =>
             {
@@ -30,22 +27,13 @@ namespace SkonDeck
                 window.Dispatcher.Invoke(() => window.Toast(err ?? (on ? "이제 Windows를 켜면 skondeck도 켜져요." : "Windows를 켤 때 skondeck이 켜지지 않게 했어요.")));
             };
             menu.Items.Add(startItem);
-            menu.Opening += (_, _) => startItem.Checked = AutoStart.IsOn;
-            menu.Items.Add("창 고정 모두 풀기", null, (_, _) => window.Dispatcher.Invoke(window.UnpinAll));
-            menu.Items.Add("칸 배치를 기본 가로 배치로", null, (_, _) => window.Dispatcher.Invoke(window.ResetWidgets));
-            menu.Items.Add("설정 내보내기…", null, (_, _) => window.Dispatcher.Invoke(window.ExportSettings));
-            menu.Items.Add("설정 가져오기…", null, (_, _) => window.Dispatcher.Invoke(window.ImportSettings));
-            menu.Items.Add(new WF.ToolStripSeparator());
-            menu.Items.Add("Claude Code 상태줄 연결하기", null, (_, _) => window.Dispatcher.Invoke(() => ConnectClaude(window)));
-            menu.Items.Add("사용량 지금 새로 고치기", null, (_, _) => window.Dispatcher.Invoke(async () =>
+            menu.Opening += (_, _) =>
             {
-                window.RefreshClaude();
-                await window.RefreshCodexAsync();
-                await window.RefreshClaudeOAuthAsync();
-            }));
+                lockItem.Checked = window.Dispatcher.Invoke(() => window.IsLocked);
+                startItem.Checked = AutoStart.IsOn;
+            };
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add($"업데이트 확인 (지금 {Updater.CurrentText})", null, (_, _) => window.Dispatcher.Invoke(async () => await Updater.CheckAndAskAsync(manual: true)));
-            menu.Items.Add("기록(로그) 보기", null, (_, _) => { if (File.Exists(Log.FilePath)) Open("notepad.exe", Quote(Log.FilePath)); });
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add("종료", null, (_, _) => window.Dispatcher.Invoke(() => System.Windows.Application.Current.Shutdown()));
 
@@ -59,7 +47,7 @@ namespace SkonDeck
             _icon.DoubleClick += (_, _) => window.Dispatcher.Invoke(() => window.OpenEditor(false));
         }
 
-        private static void ConnectClaude(DeckWindow window)
+        internal static void ConnectClaude(DeckWindow window)
         {
             var answer = System.Windows.MessageBox.Show(
                 "Claude Code 설정 파일(사용자 폴더\\.claude\\settings.json)에 skondeck 상태줄을 추가할까요?\n\n"
@@ -72,7 +60,7 @@ namespace SkonDeck
             window.RefreshClaude();
         }
 
-        private static void Open(string file, string args)
+        internal static void Open(string file, string args)
         {
             try { Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true }); }
             catch (Exception ex) { Log.Write($"열기 실패: {file} {args}: {ex.Message}"); }
