@@ -78,10 +78,10 @@ namespace SkonDeck
         private string _placedKey = "";
         private int _moveTries;
         private readonly DispatcherTimer _schedTimer = new() { Interval = TimeSpan.FromMinutes(15) };
-        private UsageSnapshot? _claudeOAuthSnap;
+        private UsageSnapshot? _claudeOAuthSnap = UsageCache.Load("claude"); // 마지막으로 받은 숫자부터 보여 준다
         private string? _claudeOAuthError;
         private bool _claudeBusy;
-        private UsageSnapshot? _codexSnap;
+        private UsageSnapshot? _codexSnap = UsageCache.Load("codex");
         private string? _codexError;
         private bool _codexBusy;
 
@@ -141,6 +141,7 @@ namespace SkonDeck
 
             ReloadConfig(false);
             WatchConfig();
+            WatchAuthFiles();
         }
 
         // ───────────── 화면 구성 ─────────────
@@ -827,6 +828,27 @@ namespace SkonDeck
                 RefreshClaude();
                 return;
             }
+            if (el.Tag is string ct && ct.StartsWith("claude:", StringComparison.Ordinal) && ct != "claude:connect" || el.Tag is "codex:login")
+            {
+                switch ((string)el.Tag)
+                {
+                    case "claude:renew": ClaudeRenewNow(); break;
+                    case "claude:login":
+                        Toast(ClaudeCli.OpenLogin(false) ? "열린 창에서 Claude 계정으로 로그인하면 몇 초 안에 숫자가 다시 보여요." : "Claude Code 명령을 찾지 못했어요.");
+                        break;
+                    case "codex:login":
+                        Toast(ClaudeCli.OpenLogin(true) ? "열린 창에서 ChatGPT 계정으로 로그인하면 몇 초 안에 숫자가 다시 보여요." : "Codex 명령을 찾지 못했어요.");
+                        break;
+                    case "claude:howto":
+                        MessageBox.Show(
+                            "skondeck은 이 PC의 Claude Code 로그인 정보로 사용량을 가져와요. 로그인은 몇 시간마다 바뀌는데, Claude Code 명령(claude)이 있으면 skondeck이 Claude Code에게 저절로 새로 고치게 해요(대화를 보내지 않아 사용량을 쓰지 않아요).\n\n"
+                            + "Claude 데스크톱 앱만 쓰면 이 명령이 없을 수 있어요. 한 번만 이렇게 해 주세요.\n\n"
+                            + "1. 시작 메뉴에서 PowerShell을 열어요.\n2. irm https://claude.ai/install.ps1 | iex 를 붙여 넣고 Enter (설치)\n3. 창을 닫고 새 PowerShell에서 claude 를 입력하고 Claude 계정(구독)으로 로그인\n\n그 뒤로는 skondeck이 알아서 이어서 보여 줘요.",
+                            "skondeck · Claude 사용량", MessageBoxButton.OK, MessageBoxImage.Information);
+                        break;
+                }
+                return;
+            }
             if (el.Tag is string lk && lk == "lock") { SetLocked(true); return; }
             if (el.Tag is string mt && mt.StartsWith("memo:", StringComparison.Ordinal)) { MemoAction(mt); return; }
             if (el.Tag is string e && e == "edit")
@@ -1488,23 +1510,21 @@ namespace SkonDeck
             var line = ClaudeUsage.Read();
             var snap = line;
             if (_claudeOAuthSnap != null && (snap == null || _claudeOAuthSnap.UpdatedAt > snap.UpdatedAt)) snap = _claudeOAuthSnap;
+            bool oauthOn = _config?.Usage.ClaudeOAuth ?? true;
             if (snap != null)
             {
                 _claudeCard.ShowRows(snap.UpdatedAt, ("5시간 한도", snap.FiveHour), ("주간 한도", snap.Weekly));
+                // 새 숫자를 못 가져왔으면 위 숫자가 마지막 값이라는 것과, 필요하면 로그인 버튼을 덧붙인다
+                if (oauthOn && _claudeOAuthError != null && snap == _claudeOAuthSnap) ClaudeFooter(_claudeOAuthError, true);
                 return;
             }
 
-            if (_config?.Usage.ClaudeOAuth ?? true)
+            if (oauthOn)
             {
                 string err = _claudeOAuthError ?? "불러오는 중…";
-                string help = err switch
-                {
-                    "Claude Code 로그인 정보 없음" => " 이 노트북에 Claude Code(터미널용)를 설치하고 claude를 한 번 실행해 Claude 계정으로 로그인해 주세요. 데스크톱 앱만으로는 로그인 정보가 생기지 않을 수 있어요.",
-                    "Claude 구독으로 로그인한 Claude Code가 아님" => " Claude Code를 API 키가 아니라 Claude 계정(Pro·Max)으로 로그인해 주세요.",
-                    _ when err.StartsWith("로그인 만료") => " 로그인은 몇 시간마다 바뀌어서, Claude Code를 가끔 실행해 주면 이어서 보여요.",
-                    _ => "",
-                };
-                _claudeCard.ShowMessage(err + help);
+                if (err == "불러오는 중…") { _claudeCard.ShowMessage(err); return; }
+                _claudeCard.ShowMessage("");
+                ClaudeFooter(err, false);
                 return;
             }
 
@@ -1532,6 +1552,85 @@ namespace SkonDeck
                     + "Claude Pro·Max 계정으로 로그인한 Claude Code에서 대화를 한 번 더 보내 보세요.");
         }
 
+        /// <summary>Claude 칸 아래 안내 한 줄과 버튼.</summary>
+        private void ClaudeFooter(string err, bool hasNumbers)
+        {
+            string last = hasNumbers ? " 위 숫자는 마지막으로 받은 값이에요." : "";
+            bool cli = ClaudeCli.Find() != null;
+            if (err == "로그인 만료")
+            {
+                if (cli)
+                    _claudeCard.AddFooter("Claude 로그인이 끝나서 새로 고치지 못했어요." + last + " '새로 고치기'로 다시 해 보고, 안 되면 '다시 로그인'을 눌러 주세요.",
+                        ActionChip("새로 고치기", "claude:renew"), ActionChip("다시 로그인", "claude:login"));
+                else
+                    _claudeCard.AddFooter("Claude 로그인이 끝났는데 이 PC에서 Claude Code 명령을 찾지 못해 저절로 새로 고칠 수 없어요." + last,
+                        ActionChip("방법 보기", "claude:howto"));
+            }
+            else if (err == "Claude Code 로그인 정보 없음")
+                _claudeCard.AddFooter("이 PC에 Claude Code 로그인 정보가 없어요." + last, cli ? ActionChip("로그인", "claude:login") : ActionChip("방법 보기", "claude:howto"));
+            else if (err == "Claude 구독으로 로그인한 Claude Code가 아님")
+                _claudeCard.AddFooter("Claude Code를 API 키가 아니라 Claude 계정(Pro·Max)으로 로그인해 주세요." + last, cli ? ActionChip("다시 로그인", "claude:login") : ActionChip("방법 보기", "claude:howto"));
+            else
+                _claudeCard.AddFooter("새 숫자를 가져오지 못했어요." + last);
+        }
+
+        private void CodexFooter(string err, bool hasNumbers)
+        {
+            string last = hasNumbers ? " 위 숫자는 마지막으로 받은 값이에요." : "";
+            bool cli = ClaudeCli.FindCodex() != null;
+            if (err == "로그인 만료" || err == "Codex 로그인 정보 없음" || err == "ChatGPT로 로그인한 Codex가 아님")
+            {
+                string why = err == "로그인 만료" ? "Codex 로그인이 끝났어요." : err == "Codex 로그인 정보 없음" ? "이 PC에 Codex 로그인 정보가 없어요." : "Codex를 ChatGPT 계정으로 로그인해 주세요.";
+                if (cli) _codexCard.AddFooter(why + last + " Codex를 한 번 쓰면 저절로 이어지고, 아니면 '다시 로그인'을 눌러 주세요.", ActionChip("다시 로그인", "codex:login"));
+                else _codexCard.AddFooter(why + last + " Codex를 한 번 실행하거나 터미널에서 codex login을 해 주세요.");
+            }
+            else _codexCard.AddFooter("새 숫자를 가져오지 못했어요." + last);
+        }
+
+        private async void ClaudeRenewNow()
+        {
+            Toast("Claude Code에게 로그인을 새로 고치게 하는 중이에요…");
+            bool ok = await ClaudeCli.RenewAsync(true);
+            Toast(ok ? "Claude 로그인을 새로 고쳤어요." : "새로 고치지 못했어요. '다시 로그인'을 눌러 로그인해 주세요.");
+            await RefreshClaudeOAuthAsync();
+        }
+
+        // 로그인 파일이 바뀌면(다시 로그인했거나 Claude Code·Codex가 새로 고쳤으면) 바로 숫자를 다시 가져온다
+        private readonly List<FileSystemWatcher> _authWatchers = new();
+        private DispatcherTimer? _authDebounce;
+
+        private void WatchAuthFiles()
+        {
+            foreach (var path in new[] { ClaudeOAuthUsage.CredentialsPath, CodexUsage.AuthPath })
+            {
+                try
+                {
+                    string? dir = Path.GetDirectoryName(path);
+                    if (dir == null || !Directory.Exists(dir)) continue;
+                    var w = new FileSystemWatcher(dir, Path.GetFileName(path)) { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size };
+                    FileSystemEventHandler h = (_, _) => Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        _authDebounce ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+                        _authDebounce.Stop();
+                        _authDebounce.Tick -= AuthChanged;
+                        _authDebounce.Tick += AuthChanged;
+                        _authDebounce.Start();
+                    }));
+                    w.Changed += h; w.Created += h; w.Renamed += (s, e) => h(s, e);
+                    w.EnableRaisingEvents = true;
+                    _authWatchers.Add(w);
+                }
+                catch (Exception ex) { Log.Write("로그인 파일 지켜보기 실패: " + ex.GetType().Name); }
+            }
+        }
+
+        private async void AuthChanged(object? sender, EventArgs e)
+        {
+            _authDebounce?.Stop();
+            await RefreshClaudeOAuthAsync();
+            await RefreshCodexAsync();
+        }
+
         /// <summary>Claude 사용량을 Claude Code 로그인 정보로 가져온다(비공식, 사용자가 고름).</summary>
         public async System.Threading.Tasks.Task RefreshClaudeOAuthAsync()
         {
@@ -1540,9 +1639,19 @@ namespace SkonDeck
             _claudeBusy = true;
             try
             {
+                bool auto = _config?.Usage.ClaudeAutoRenew ?? true;
+                // 로그인이 곧 끝나면, 숫자를 가져오기 전에 Claude Code에게 먼저 새로 고치게 한다
+                var st = ClaudeOAuthUsage.TokenState();
+                if (auto && st.Exists && st.ExpiresSoon && st.HasRefresh && ClaudeCli.DueForAuto)
+                    await ClaudeCli.RenewAsync(false);
                 using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
                 var (snap, err) = await ClaudeOAuthUsage.FetchAsync(cts.Token);
-                if (snap != null) { _claudeOAuthSnap = snap; _claudeOAuthError = null; }
+                if (snap == null && err == "로그인 만료" && auto && ClaudeCli.DueForAuto && await ClaudeCli.RenewAsync(false))
+                {
+                    using var cts2 = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    (snap, err) = await ClaudeOAuthUsage.FetchAsync(cts2.Token);
+                }
+                if (snap != null) { _claudeOAuthSnap = snap; _claudeOAuthError = null; UsageCache.Save("claude", snap); }
                 else _claudeOAuthError = err ?? "가져오기 실패";
             }
             finally
@@ -1563,7 +1672,7 @@ namespace SkonDeck
             {
                 using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(15));
                 var (snap, err) = await CodexUsage.FetchAsync(cts.Token);
-                if (snap != null) { _codexSnap = snap; _codexError = null; }
+                if (snap != null) { _codexSnap = snap; _codexError = null; UsageCache.Save("codex", snap); }
                 else _codexError = err ?? "가져오기 실패";
             }
             finally
@@ -1578,12 +1687,18 @@ namespace SkonDeck
             bool on = _config?.Usage.Codex ?? true;
             _codexCard.Root.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             if (!on) return;
-            if (_codexError != null) { _codexCard.ShowMessage(_codexError); return; }
-            if (_codexSnap == null) { _codexCard.ShowMessage("가져오는 중…"); return; }
+            if (_codexSnap == null)
+            {
+                if (_codexError == null) { _codexCard.ShowMessage("가져오는 중…"); return; }
+                _codexCard.ShowMessage("");
+                CodexFooter(_codexError, false);
+                return;
+            }
             if (_codexSnap.FiveHour != null)
                 _codexCard.ShowRows(_codexSnap.UpdatedAt, ("5시간 한도", _codexSnap.FiveHour), ("주간 한도", _codexSnap.Weekly));
             else
                 _codexCard.ShowRows(_codexSnap.UpdatedAt, ("주간 한도", _codexSnap.Weekly));
+            if (_codexError != null) CodexFooter(_codexError, true);
         }
 
         // ───────────── 기타 ─────────────
@@ -1764,6 +1879,16 @@ namespace SkonDeck
             _body.Children.Clear();
             _body.Children.Add(new TextBlock { Text = text, FontSize = 16, Foreground = Quiet, TextWrapping = TextWrapping.Wrap });
             if (extra != null) _body.Children.Add(extra);
+        }
+
+        /// <summary>칸 아래에 안내 한 줄과 버튼들을 덧붙인다.</summary>
+        public void AddFooter(string text, params UIElement[] chips)
+        {
+            _body.Children.Add(new TextBlock { Text = text, FontSize = 15, Foreground = Frozen("#E3B86B"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0) });
+            if (chips.Length == 0) return;
+            var row = new WrapPanel();
+            foreach (var c in chips) { if (c is FrameworkElement fe) fe.Margin = new Thickness(0, 8, 10, 0); row.Children.Add(c); }
+            _body.Children.Add(row);
         }
 
         public void ShowRows(DateTimeOffset updated, params (string Label, UsageWindow? Window)[] rows)

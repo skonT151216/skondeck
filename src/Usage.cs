@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -295,6 +296,27 @@ namespace SkonDeck
             }
         }
 
+        /// <summary>로그인 정보의 상태만 본다(토큰 값은 꺼내지 않는다). 파일이 없으면 Exists=false.</summary>
+        public static (bool Exists, bool ExpiresSoon, bool HasRefresh, DateTimeOffset? ExpiresAt) TokenState()
+        {
+            try
+            {
+                if (!File.Exists(CredentialsPath)) return (false, false, false, null);
+                using var doc = JsonDocument.Parse(File.ReadAllText(CredentialsPath));
+                if (!doc.RootElement.TryGetProperty("claudeAiOauth", out var o) || o.ValueKind != JsonValueKind.Object) return (true, false, false, null);
+                bool hasRefresh = o.TryGetProperty("refreshToken", out var rt) && rt.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(rt.GetString());
+                DateTimeOffset? exp = null;
+                if (o.TryGetProperty("expiresAt", out var e) && e.ValueKind == JsonValueKind.Number)
+                    exp = DateTimeOffset.FromUnixTimeMilliseconds((long)e.GetDouble());
+                bool soon = exp != null && exp.Value < DateTimeOffset.UtcNow.AddMinutes(5);
+                return (true, soon, hasRefresh, exp);
+            }
+            catch
+            {
+                return (false, false, false, null);
+            }
+        }
+
         public static async Task<(UsageSnapshot? Snapshot, string? Error)> FetchAsync(CancellationToken ct)
         {
             string? token = null;
@@ -308,7 +330,7 @@ namespace SkonDeck
                     if (o.TryGetProperty("accessToken", out var a) && a.ValueKind == JsonValueKind.String) token = a.GetString()?.Trim();
                     if (o.TryGetProperty("expiresAt", out var e) && e.ValueKind == JsonValueKind.Number
                         && e.GetDouble() < DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())
-                        return (null, "로그인 만료 (Claude Code를 한 번 실행해 주세요)");
+                        return (null, "로그인 만료");
                 }
                 if (string.IsNullOrEmpty(token)) return (null, "Claude 구독으로 로그인한 Claude Code가 아님");
 
@@ -322,7 +344,7 @@ namespace SkonDeck
                 if (resp.StatusCode != HttpStatusCode.OK)
                 {
                     Log.Write($"Claude 사용량 가져오기 실패: HTTP {(int)resp.StatusCode}");
-                    return (null, resp.StatusCode == HttpStatusCode.Unauthorized ? "로그인 만료 (Claude Code를 한 번 실행해 주세요)" : "가져오기 실패");
+                    return (null, resp.StatusCode == HttpStatusCode.Unauthorized ? "로그인 만료" : "가져오기 실패");
                 }
                 var snap = Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
                 if (snap == null)
@@ -430,7 +452,7 @@ namespace SkonDeck
                 if (resp.StatusCode != HttpStatusCode.OK)
                 {
                     Log.Write($"Codex 사용량 가져오기 실패: HTTP {(int)resp.StatusCode}");
-                    return (null, resp.StatusCode == HttpStatusCode.Unauthorized ? "로그인 만료 (Codex를 한 번 실행해 주세요)" : "가져오기 실패");
+                    return (null, resp.StatusCode == HttpStatusCode.Unauthorized ? "로그인 만료" : "가져오기 실패");
                 }
 
                 string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -524,6 +546,196 @@ namespace SkonDeck
             foreach (var n in names)
                 if (o.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String) return v.GetString();
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Claude Code 명령(claude)을 찾아, 로그인이 만료됐을 때 Claude Code가 스스로 새로 고치게 한다.
+    /// "claude --init-only --safe-mode --strict-mcp-config"는 시작 준비만 하고 바로 끝나서 대화를 보내지 않고(사용량을 쓰지 않음),
+    /// 그 준비 과정에서 Claude Code가 자기 로그인 파일을 새로 고친다. skondeck은 로그인 파일을 읽기만 하고 고쳐 쓰지 않는다.
+    /// </summary>
+    internal static class ClaudeCli
+    {
+        private static bool _running;
+        private static DateTime _lastTry = DateTime.MinValue;
+        private static TimeSpan _wait = TimeSpan.FromMinutes(30);
+
+        private static (string? Path, DateTime At) _claudeFound, _codexFound;
+
+        /// <summary>claude 명령의 자리(5분 동안 기억). 없으면 null.</summary>
+        public static string? Find()
+        {
+            if (DateTime.Now - _claudeFound.At < TimeSpan.FromMinutes(5) && (_claudeFound.Path == null || File.Exists(_claudeFound.Path))) return _claudeFound.Path;
+            _claudeFound = (FindClaude(), DateTime.Now);
+            return _claudeFound.Path;
+        }
+
+        /// <summary>codex 명령의 자리(5분 동안 기억). 없으면 null.</summary>
+        public static string? FindCodex()
+        {
+            if (DateTime.Now - _codexFound.At < TimeSpan.FromMinutes(5) && (_codexFound.Path == null || File.Exists(_codexFound.Path))) return _codexFound.Path;
+            _codexFound = (FindCodexTool(), DateTime.Now);
+            return _codexFound.Path;
+        }
+
+        private static string? FindClaude() => FindTool("claude", new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "claude.exe"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "claude.cmd"),
+        }, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Claude", "claude-code"));
+
+        private static string? FindCodexTool() => FindTool("codex", new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "npm", "codex.cmd"),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "OpenAI", "Codex", "codex.exe"),
+        }, null);
+
+        private static string? FindTool(string name, string[] fixedPaths, string? bundledRoot)
+        {
+            try
+            {
+                foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+                    foreach (var ext in new[] { ".exe", ".cmd" })
+                    {
+                        string p = Path.Combine(dir.Trim().Trim('"'), name + ext);
+                        if (File.Exists(p)) return p;
+                    }
+            }
+            catch { }
+            foreach (var p in fixedPaths) if (File.Exists(p)) return p;
+            // Claude 데스크톱 앱이 함께 내려받는 Claude Code(있으면 가장 새 버전)
+            try
+            {
+                if (bundledRoot != null && Directory.Exists(bundledRoot))
+                {
+                    string? best = null;
+                    foreach (var f in Directory.EnumerateFiles(bundledRoot, name + ".exe", new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 3, IgnoreInaccessible = true }))
+                        if (best == null || File.GetLastWriteTimeUtc(f) > File.GetLastWriteTimeUtc(best)) best = f;
+                    return best;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        /// <summary>자동으로 해 볼 때인지: 처음엔 30분, 실패할수록 길게(최대 6시간) 쉰다.</summary>
+        public static bool DueForAuto => !_running && DateTime.Now - _lastTry >= _wait;
+
+        /// <summary>Claude Code에게 로그인을 새로 고치게 한다. 끝난 뒤 만료 시각이 늘었으면 true.</summary>
+        public static async Task<bool> RenewAsync(bool manual)
+        {
+            if (_running) return false;
+            string? exe = Find();
+            if (exe == null) return false;
+            _running = true;
+            _lastTry = DateTime.Now;
+            var before = ClaudeOAuthUsage.TokenState().ExpiresAt;
+            try
+            {
+                // 빈 폴더에서 실행한다(대화 기록·프로젝트 설정이 생기지 않게)
+                string work = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "skondeck", "claude-renew");
+                if (Directory.Exists(work)) { try { Directory.Delete(work, true); } catch { } }
+                Directory.CreateDirectory(work);
+
+                var psi = new ProcessStartInfo(exe)
+                {
+                    UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = work,
+                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                };
+                foreach (var a in new[] { "--init-only", "--safe-mode", "--strict-mcp-config" }) psi.ArgumentList.Add(a);
+                psi.Environment["DISABLE_AUTOUPDATER"] = "1";
+                psi.Environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
+                psi.Environment["CLAUDE_CODE_SKIP_PROMPT_HISTORY"] = "1";
+
+                using var p = Process.Start(psi);
+                if (p == null) return false;
+                p.StandardInput.Close();
+                // 출력은 읽어서 버린다(기록에 남기지 않음)
+                var o1 = p.StandardOutput.ReadToEndAsync();
+                var o2 = p.StandardError.ReadToEndAsync();
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+                try { await p.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException)
+                {
+                    try { p.Kill(true); } catch { }
+                    Log.Write("Claude 로그인 새로 고침: 45초 안에 끝나지 않아 멈춤");
+                }
+                try { await Task.WhenAll(o1, o2).ConfigureAwait(false); } catch { }
+
+                var after = ClaudeOAuthUsage.TokenState().ExpiresAt;
+                bool ok = after != null && (before == null || after > before) && after > DateTimeOffset.UtcNow;
+                _wait = ok ? TimeSpan.FromMinutes(30) : TimeSpan.FromMinutes(Math.Min(_wait.TotalMinutes * 2, 360));
+                Log.Write($"Claude 로그인 새로 고침 {(ok ? "됨" : "안 됨")} ({(manual ? "직접" : "자동")}, {Path.GetFileName(exe)})");
+                return ok;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("Claude 로그인 새로 고침 실패: " + ex.GetType().Name);
+                _wait = TimeSpan.FromMinutes(Math.Min(_wait.TotalMinutes * 2, 360));
+                return false;
+            }
+            finally
+            {
+                _running = false;
+            }
+        }
+
+        /// <summary>로그인 창(터미널)을 연다: claude /login 또는 codex login.</summary>
+        public static bool OpenLogin(bool codex)
+        {
+            string? exe = codex ? FindCodex() : Find();
+            if (exe == null) return false;
+            try
+            {
+                string cmd = codex ? $"& '{exe.Replace("'", "''")}' login" : $"& '{exe.Replace("'", "''")}' /login";
+                var psi = new ProcessStartInfo("powershell.exe") { UseShellExecute = true, WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) };
+                psi.ArgumentList.Add("-NoExit");
+                psi.ArgumentList.Add("-Command");
+                psi.ArgumentList.Add(cmd);
+                Process.Start(psi);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Log.Write("로그인 창 열기 실패: " + ex.GetType().Name);
+                return false;
+            }
+        }
+    }
+
+    /// <summary>마지막으로 받은 사용량 숫자를 남겨 둔다(토큰은 넣지 않음). 다시 켜도, 가져오기에 실패해도 마지막 숫자와 시각을 보여 준다.</summary>
+    internal static class UsageCache
+    {
+        private sealed class Win { public double Percent { get; set; } public DateTimeOffset? ResetsAt { get; set; } }
+        private sealed class Snap { public Win? FiveHour { get; set; } public Win? Weekly { get; set; } public DateTimeOffset UpdatedAt { get; set; } }
+
+        private static string FilePath(string name) => Path.Combine(ConfigStore.Dir, $"usage-last-{name}.json");
+
+        public static void Save(string name, UsageSnapshot s)
+        {
+            try
+            {
+                Win? W(UsageWindow? w) => w == null ? null : new Win { Percent = w.Percent, ResetsAt = w.ResetsAt };
+                Directory.CreateDirectory(ConfigStore.Dir);
+                File.WriteAllText(FilePath(name), JsonSerializer.Serialize(new Snap { FiveHour = W(s.FiveHour), Weekly = W(s.Weekly), UpdatedAt = s.UpdatedAt }));
+            }
+            catch { }
+        }
+
+        public static UsageSnapshot? Load(string name)
+        {
+            try
+            {
+                if (!File.Exists(FilePath(name))) return null;
+                var s = JsonSerializer.Deserialize<Snap>(File.ReadAllText(FilePath(name)));
+                if (s == null) return null;
+                UsageWindow? W(Win? w) => w == null ? null : new UsageWindow(w.Percent, w.ResetsAt);
+                return new UsageSnapshot(W(s.FiveHour), W(s.Weekly), s.UpdatedAt);
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 }

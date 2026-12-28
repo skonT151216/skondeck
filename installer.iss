@@ -50,7 +50,7 @@ Name: "{autodesktop}\skondeck"; Filename: "{app}\skondeck.exe"; Tasks: desktopic
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "skondeck"; \
-  ValueData: """{app}\skondeck.exe"""; Flags: uninsdeletevalue; Tasks: startup
+  ValueData: """{app}\skondeck.exe"""; Flags: uninsdeletevalue; Tasks: startup; Check: not WizardSilent
 
 [Run]
 Filename: "{app}\skondeck.exe"; Description: "skondeck 실행"; Flags: nowait postinstall skipifsilent
@@ -59,3 +59,12 @@ Filename: "{app}\skondeck.exe"; Flags: nowait; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{cmd}"; Parameters: "/C taskkill /IM skondeck.exe /F"; Flags: runhidden; RunOnceId: "StopSkondeck"
+
+[Code]
+// 직접 설치할 때 "Windows를 켤 때 skondeck도 켜기"를 끄고 설치하면 예전에 켜 둔 값을 지운다.
+// 자동 업데이트(조용한 설치)는 이 값을 건드리지 않는다. 그래서 skondeck 안에서 켜고 끈 선택이 업데이트 뒤에도 그대로다.
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and (not WizardSilent) and (not WizardIsTaskSelected('startup')) then
+    RegDeleteValue(HKEY_CURRENT_USER, 'Software\Microsoft\Windows\CurrentVersion\Run', 'skondeck');
+end;

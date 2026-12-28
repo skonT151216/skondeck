@@ -37,6 +37,7 @@ namespace SkonDeck
             app.Exit += (_, _) => { tray.Dispose(); Log.Write("종료"); };
             window.Show();
             Updater.StartAutoCheck();
+            AutoStart.FixPath();
             app.Run();
             return 0;
         }

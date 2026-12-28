@@ -143,6 +143,8 @@ namespace SkonDeck
         public bool Claude { get; set; } = true;
         /// <summary>Claude 사용량을 Claude Code 로그인 정보로 5분마다 가져올지(비공식). Claude 데스크톱 앱은 상태줄을 실행하지 않아서 필요.</summary>
         public bool ClaudeOAuth { get; set; } = true;
+        /// <summary>Claude 로그인이 끝나 가면, 이 PC의 Claude Code에게 스스로 새로 고치게 한다(대화를 보내지 않아 사용량을 쓰지 않음).</summary>
+        public bool ClaudeAutoRenew { get; set; } = true;
         /// <summary>Codex 한도(Codex 로그인 정보로 가져옴, 비공식 방식).</summary>
         public bool Codex { get; set; } = true;
         /// <summary>Codex 사용량을 몇 분마다 가져올지. 최소 2분.</summary>

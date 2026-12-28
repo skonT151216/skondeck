@@ -22,6 +22,15 @@ namespace SkonDeck
             lockItem.Click += (_, _) => window.Dispatcher.Invoke(() => window.SetLocked(!window.IsLocked));
             menu.Items.Add(lockItem);
             menu.Opening += (_, _) => lockItem.Checked = window.Dispatcher.Invoke(() => window.IsLocked);
+            var startItem = new WF.ToolStripMenuItem("Windows를 켤 때 skondeck 켜기");
+            startItem.Click += (_, _) =>
+            {
+                bool on = !AutoStart.IsOn;
+                string? err = AutoStart.Set(on);
+                window.Dispatcher.Invoke(() => window.Toast(err ?? (on ? "이제 Windows를 켜면 skondeck도 켜져요." : "Windows를 켤 때 skondeck이 켜지지 않게 했어요.")));
+            };
+            menu.Items.Add(startItem);
+            menu.Opening += (_, _) => startItem.Checked = AutoStart.IsOn;
             menu.Items.Add("창 고정 모두 풀기", null, (_, _) => window.Dispatcher.Invoke(window.UnpinAll));
             menu.Items.Add("칸 배치를 기본 가로 배치로", null, (_, _) => window.Dispatcher.Invoke(window.ResetWidgets));
             menu.Items.Add("설정 내보내기…", null, (_, _) => window.Dispatcher.Invoke(window.ExportSettings));

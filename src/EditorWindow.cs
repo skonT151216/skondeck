@@ -134,6 +134,7 @@ namespace SkonDeck
             var right = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             right.Children.Add(Check("Claude 사용량", _cfg.Usage.Claude, v => { _cfg.Usage.Claude = v; Dirty(); }));
             right.Children.Add(Check("Claude 비공식 가져오기", _cfg.Usage.ClaudeOAuth, v => { _cfg.Usage.ClaudeOAuth = v; Dirty(); }));
+            right.Children.Add(Check("Claude 로그인 저절로 새로 고치기", _cfg.Usage.ClaudeAutoRenew, v => { _cfg.Usage.ClaudeAutoRenew = v; Dirty(); }));
             right.Children.Add(Check("Codex 사용량", _cfg.Usage.Codex, v => { _cfg.Usage.Codex = v; Dirty(); }));
             right.Children.Add(Btn("저장", Accent, (_, _) => Save()));
             right.Children.Add(Btn("닫기", Cell, (_, _) => Close()));
@@ -388,6 +389,14 @@ namespace SkonDeck
                     row.Children.Add(new TextBlock { Text = $"{title} · {pn.Rect[2] - pn.Rect[0]}x{pn.Rect[3] - pn.Rect[1]}{(pn.State == "max" ? " · 최대화" : "")}", FontSize = 16, Foreground = Text, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis });
                     _props.Children.Add(row);
                 }
+
+                _props.Children.Add(Heading("켜기"));
+                _props.Children.Add(Check("Windows를 켤 때 skondeck 켜기(바로 적용돼요)", AutoStart.IsOn, v =>
+                {
+                    string? err = AutoStart.Set(v);
+                    _status.Text = err ?? (v ? "이제 Windows를 켜면 skondeck도 켜져요." : "Windows를 켤 때 skondeck이 켜지지 않게 했어요.");
+                }));
+                _props.Children.Add(Note("트레이 메뉴에서도 켜고 끌 수 있어요. 자동 업데이트 뒤에도 고른 대로 남아요."));
 
                 _props.Children.Add(Heading("메모"));
                 _props.Children.Add(Check("메모 칸 보이기", _cfg.Memo.Enabled, v => { _cfg.Memo.Enabled = v; Dirty(); }));
